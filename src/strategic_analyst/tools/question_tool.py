@@ -4,8 +4,7 @@ Signal tools used by supervisors and task agents to communicate control flow.
   Question — ask the user a clarifying question (triggers HITL interrupt)
   Done     — signal that the current task or subtask is complete
 
-Neither tool has side effects; both are handled in make_tool_node() with a
-simple acknowledgement response so the LLM receives a valid ToolMessage.
+Neither tool has side effects. Done ends the loop in tools/loop.py.
 """
 
 from __future__ import annotations

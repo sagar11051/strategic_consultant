@@ -1,0 +1,8 @@
+{
+  "drive": {
+    "transport": "streamable_http",
+    "url": "https://mcp.example.com/mcp",
+    "headers": { "Authorization": "Bearer YOUR_TOKEN" },
+    "allow": ["search_files", "read_file"]
+  }
+}

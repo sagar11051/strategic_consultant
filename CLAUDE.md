@@ -1,9 +1,11 @@
-# CLAUDE.md — Strategic Analyst Ambient RAG Agent
+# CLAUDE.md — Strategic Consultant
 
 ## Project Identity
 
-**Name:** `strategic-analyst-agent`
-**Purpose:** A personalised, ambient LangGraph agent that serves as a senior strategic analyst for consultants. It retrieves from the company's Supabase vector database, remembers the user's working style and episodic research history, conducts multi-agent research with human-in-the-loop gates, and produces detailed strategic reports.
+**Name:** `strategic-consultant` (package `strategic_analyst`)
+**Purpose:** A client workspace for traditional B2B teams, logistics first. It reads booking emails into checked orders, keeps clients, projects and commitments, drafts emails, and runs multi-agent research with human review that ends in a PDF report. It remembers how each user works.
+
+**One rule above the others:** nothing is sent, delivered, or written to another system until a person clicks. In the interface, yellow means "waiting for a person" and is used for nothing else.
 
 **Reference Architecture:** `LANGGRAPH_AMBIENT_AGENT_REFERENCE.md` — treat this as the canonical LangGraph patterns guide. All graph construction, state, HITL, memory, and tool patterns come from there.
 
@@ -13,14 +15,19 @@
 
 | Concern | Choice |
 |---|---|
-| Agent framework | LangGraph (`langgraph>=0.2`) |
-| LLM | OVH AI Endpoints — `Mistral-Nemo-Instruct-2407` (primary/utility), `gpt-oss-20b` (long-context, 131 k token window) |
+| Agent framework | LangGraph (`langgraph>=1.3`) |
+| LLM | OVH AI Endpoints, by role in `llm.py`: `gpt-oss-120b` (primary), `Mistral-Small-3.2-24B-Instruct-2506` (utility), `gpt-oss-20b` (writer). `strategic-consultant doctor` checks OVH still serves them. |
 | LLM SDK | `langchain-openai` (`ChatOpenAI` with OVH `base_url`) |
 | Embeddings | BGE-M3 via OVH AI Endpoint (`https://bge-m3.endpoints.kepler.ai.cloud.ovh.net/api/text2vec`, 1024 dims) — same token as LLM (`OVH_KEY`) |
 | Vector DB / Company DB | Supabase (pgvector) |
-| Web Search | Tavily (`langchain-community` TavilySearch) |
-| Memory persistence | LangGraph `BaseStore` (`InMemoryStore` for dev, Supabase-backed for prod) |
-| Graph state persistence | LangGraph `MemorySaver` (dev) / PostgreSQL checkpointer (prod) |
+| Web search | Tavily (`tavily-python`, async client) |
+| Memory persistence | LangGraph `BaseStore` (`InMemoryStore` for dev, `AsyncPostgresStore` for prod), with versions kept in the workspace database |
+| Graph state persistence | LangGraph `MemorySaver` (dev) / `AsyncPostgresSaver` (prod) |
+| Workspace data | SQLAlchemy 2 async: SQLite file locally, Postgres schema `workspace` in prod |
+| API | FastAPI, one process, one worker (runs are tasks inside it) |
+| Dashboard | React, TypeScript, Vite, TanStack Query, in `web/`. Plain CSS, no component library |
+| PDF | Typst, in-process, bundled fonts |
+| Outside apps | HubSpot (`integrations/crm.py`), signed order webhook, SMTP, MCP servers with an allow-list |
 | Package manager | `uv` |
 | Python version | `>=3.12` |
 | Config / secrets | `python-dotenv`, `.env` file |
@@ -30,52 +37,27 @@
 ## File & Folder Conventions
 
 ```
-src/
-  strategic_analyst/
-    __init__.py
-    main_graph.py          ← top-level compiled graph (entry point)
-    schemas.py             ← ALL state, input, output, Pydantic models
-    prompts.py             ← ALL system prompts and default memory strings
-    memory.py              ← get_memory(), update_memory(), write_memory()
-    configuration.py       ← RunnableConfig helpers
-    nodes/
-      context_loader.py    ← parallel RAG + memory load on session start
-      planner.py           ← research plan LLM node
-      hitl_gates.py        ← all interrupt() nodes
-      memory_writer.py     ← LLM-driven memory update node
-      report_saver.py      ← store final report to Supabase
-    tools/
-      base.py              ← get_tools(), get_tools_by_name() registry
-      rag_tool.py          ← semantic_search + hybrid_search (BGE-M3 + Supabase pgvector)
-      web_search_tool.py   ← Tavily wrapper
-      memory_tools.py      ← memory_search_tool, write_memory_tool
-      question_tool.py     ← Question, Done signal tools
-    subgraphs/
-      research/
-        research_graph.py  ← compiled research subgraph
-        supervisor.py      ← research supervisor node
-        task_agent.py      ← individual research worker node (reusable)
-      report/
-        report_graph.py    ← compiled report-writing subgraph
-        supervisor.py      ← report supervisor node
-        writer_agent.py    ← writer worker node
-langgraph.json
-pyproject.toml
-.env
-.env.example
-PRD.md
-plan/
-  00_overview.md
-  01_project_setup.md
-  02_state_and_schemas.md
-  03_memory_system.md
-  04_tools.md
-  05_main_graph_nodes.md
-  06_research_subgraph.md
-  07_report_subgraph.md
-  08_hitl_gates.md
-  09_prompts.md
-  10_langgraph_config_and_testing.md
+src/strategic_analyst/
+  main_graph.py            ← build_graph(); `graph`, compiled without persistence, is for LangGraph Studio
+  schemas.py               ← ALL state, input, output, and structured-output models
+  prompts.py               ← ALL prompts and default memory strings
+  llm.py                   ← model names by role, get_llm(role)
+  memory.py                ← get / write / update_memory (async, locked per namespace)
+  settings.py              ← environment, read once
+  cli.py                   ← demo | serve | create-user | doctor
+  nodes/                   ← context_loader, planner, hitl_gates, report_saver
+  subgraphs/research/      ← supervisor, task_agent, research_graph
+  subgraphs/report/        ← supervisor, writer_agent, report_graph (assembly is plain code)
+  tools/                   ← tools, base.py registry, loop.py (the shared tool loop)
+  intake/                  ← booking email → fields (extract.py), then fixed checks (rules.py)
+  integrations/            ← crm.py, order_webhook.py, mail.py, apps.py (MCP)
+  reports/                 ← blocks.py (Markdown → plain data), pdf.py, template.typ, fonts/
+  workspace/               ← models.py, db.py, briefs.py (client summary given to agents)
+  server/                  ← app.py, auth.py, routes.py, runs.py (drives the graph for the dashboard)
+  demo/                    ← scripted model, invented data, demo search and CRM
+web/src/                   ← dashboard: api.ts, ui.tsx, styles.css, pages/
+tests/
+docs/media/                ← README screenshots, recording, sample report
 ```
 
 ---
@@ -114,7 +96,7 @@ plan/
 | `("strategic_analyst", user_id, "episodic_memory")` | `"episodes"` | Important dates, temporal notes per session |
 
 - All memory reads inject content into system prompts at runtime.
-- All memory writes use an LLM (`Mistral-Nemo-Instruct-2407`) with targeted-update prompt — **never overwrite the whole profile**.
+- Agents write memory only through `update_memory` (utility model, targeted-update prompt) — **never overwrite the whole profile**. `write_memory` is for edits a person made. Values are `{"content": str}`: LangGraph rejects bare strings.
 
 ### 4. HITL Gates
 Three mandatory interrupt points:
@@ -131,12 +113,11 @@ Default to `hybrid_search`; use `semantic_search` only for broad conceptual quer
 
 | Agent | Tools |
 |---|---|
-| Main orchestrator / context loader | `semantic_search`, `hybrid_search`, `memory_search_tool` |
-| Planner | `semantic_search`, `hybrid_search`, `memory_search_tool` |
-| Research Supervisor | `semantic_search`, `hybrid_search`, `web_search_tool`, `memory_search_tool`, `write_memory_tool`, `Question` |
-| Research Task Agents | `semantic_search`, `hybrid_search`, `web_search_tool`, `Done` |
-| Report Supervisor | `memory_search_tool`, `write_memory_tool`, `Question` |
-| Report Writer Agent | `semantic_search`, `hybrid_search`, `memory_search_tool`, `Done` |
+| Research task agents | Only the tools behind the sources the approved plan gave that task (`SOURCE_TOOLS` in `tools/base.py`), plus `Done` |
+| Report writer agent | `semantic_search`, `hybrid_search`, `memory_search_tool`, `Done` |
+| Planner, supervisors | None: structured output over context already loaded |
+
+Sources: `company_db` (documents and past reports), `crm` (`client_lookup`), `web` (search and read), `apps` (allowed MCP tools). A task approved for company documents must have no way to reach the web.
 
 ### 6. Routing
 - Use `Command(goto=, update=)` for nodes that both update state and choose destination.
@@ -147,7 +128,7 @@ Default to `hybrid_search`; use `semantic_search` only for broad conceptual quer
 - Research task agents: supervisor dispatches multiple agents that can run in parallel via LangGraph's `Send()` API.
 
 ### 8. Report Storage
-- On approval, the report is stored in Supabase with metadata tags: `user_id`, `session_id`, `date`, `topic`, `format`.
+- On approval, the report is stored in the workspace database, and in Supabase `reports` when connected, with `user_id`, `session_id`, `date`, `topic`, `format`.
 - The report is also chunked and embedded back into the company database for future RAG retrieval.
 
 ---
@@ -428,17 +409,10 @@ async with AsyncPostgresSaver.from_conn_string(os.getenv("SUPABASE_DB_URL")) as 
 
 All secrets live in `.env`. Table names, function names, and model names are **hardcoded in source** — no env vars needed for them.
 
-Required variables:
-- `OVH_KEY` — single auth token for all OVH calls (LLM + embeddings)
-- `OVH_API_BASE_URL` — `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1`
-- `OVH_EMBEDDING_ENDPOINT_URL` — `https://bge-m3.endpoints.kepler.ai.cloud.ovh.net/api/text2vec`
-- `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_DB_URL`
-- `TAVILY_API_KEY`
-- `LANGSMITH_API_KEY`, `LANGCHAIN_TRACING_V2`, `LANGCHAIN_PROJECT`
+`.env.example` lists every variable with a comment. Only `OVH_KEY` is required; each of the others turns on one connection.
 
 Hardcoded in source (do not add env vars for these):
-- Primary / utility model: `Mistral-Nemo-Instruct-2407`
-- Long-context / writer model: `gpt-oss-20b`
+- Models: `MODELS` in `llm.py`
 - Tables: `documents`, `chunks`, `reports`, `report_chunks`
 - RPC functions: `semantic_search`, `hybrid_search`, `match_report_chunks`
 
@@ -447,21 +421,22 @@ Hardcoded in source (do not add env vars for these):
 ## Running Locally
 
 ```bash
-# Install deps
 uv sync
+npm --prefix web ci && npm --prefix web run build
 
-# Start LangGraph dev server (reads langgraph.json)
-langgraph dev
+uv run strategic-consultant demo      # invented data, scripted model, no keys
+uv run strategic-consultant doctor    # check models and connections
+uv run strategic-consultant serve     # real use, needs .env
 
-# Or run directly
-uv run python -m strategic_analyst
+uv sync --group studio && uv run langgraph dev   # LangGraph Studio
 ```
 
 ---
 
 ## Testing
 
-- Use `MemorySaver` + `InMemoryStore` in all tests.
+- `uv run pytest -n 4` and `uv run ruff check src tests`; `npm --prefix web run check` for the dashboard.
+- Tests use `MemorySaver` + `InMemoryStore`, SQLite, and the demo model. Set `TEST_POSTGRES_URL` to run them all on Postgres, which also enables `test_postgres.py`.
 - Test each subgraph in isolation before testing the full graph.
 - Use `thread_config = {"configurable": {"thread_id": str(uuid.uuid4()), "user_id": "test_user"}}`.
 - Resume interrupted graphs with `Command(resume=[...])`.

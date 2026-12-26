@@ -1,22 +1,36 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional
-from typing_extensions import TypedDict
-from pydantic import BaseModel, Field
+from typing import Annotated, Literal
+
 from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
-
+from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
 
 # ── Reducers ──────────────────────────────────────────────────────────────────
 
+RESET = "__reset__"
+
+
 def merge_dicts(a: dict, b: dict) -> dict:
     """Reducer: shallow-merge two dicts (b wins on key conflicts).
+
     Used for research_findings and report_sections so parallel Send() workers
-    can each write their own key without overwriting each other."""
+    can each write their own key without overwriting each other.
+
+    A merge can only add, so returning {} from a node clears nothing. To start
+    over, include the RESET key: `{RESET: True, **new_values}`.
+    """
+    if b.get(RESET):
+        return {k: v for k, v in b.items() if k != RESET}
     return {**a, **b}
 
 
+DataSource = Literal["company_db", "web", "crm", "apps"]
+
+
 # ── Main Agent State ──────────────────────────────────────────────────────────
+
 
 class AgentState(MessagesState):
     """
@@ -32,81 +46,93 @@ class AgentState(MessagesState):
     # ── User Identity (populated by context_loader from memory) ───────────────
     # These are cached here so every node can access them without parsing
     # memory_context. Updated whenever memory_writer detects profile changes.
-    user_name: str                                  # e.g. "Arjun Mehta"
-    user_role: str                                  # e.g. "Senior Strategy Consultant"
-    company_name: str                               # e.g. "Nexus Strategy Partners"
+    user_name: str  # e.g. "Arjun Mehta"
+    user_role: str  # e.g. "Senior Strategy Consultant"
+    company_name: str  # e.g. "Nexus Strategy Partners"
 
     # ── Current Request ────────────────────────────────────────────────────────
-    query: str                                      # user's current request
+    query: str  # user's current request
+    client_brief: str  # CRM record, contacts, commitments, recent notes
 
     # ── Context Retrieval ──────────────────────────────────────────────────────
-    retrieved_context: list[dict]                   # RAG chunks: [{content, metadata, score}]
-    memory_context: dict                            # loaded memory: {namespace: content}
+    retrieved_context: list[dict]  # RAG chunks: [{content, metadata, score}]
+    memory_context: dict  # loaded memory: {namespace: content}
 
     # ── Planning ───────────────────────────────────────────────────────────────
-    research_plan: str                              # structured plan text
+    research_plan: str  # plan as markdown, for prompts and Agent Inbox
+    plan_outline: dict  # the same plan as fields, without its tasks
     plan_approved: bool
 
     # ── Research ───────────────────────────────────────────────────────────────
-    research_tasks: list[dict]                      # [{task_id, question, context}]
+    research_tasks: list[dict]  # [{task_id, question, context}]
     # Annotated with merge_dicts so parallel Send() task agents each write their
     # own key without overwriting other agents' findings.
     research_findings: Annotated[dict, merge_dicts]  # {task_id: {answer, sources, confidence}}
-    supervisor_summary: str                         # supervisor's synthesis of all findings
+    follow_up: str  # extra direction from a gate, not yet turned into tasks
+    supervisor_summary: str  # supervisor's synthesis of all findings
+    discoveries: dict  # full SupervisorDiscoveries, shown at gate 2
+    sources: list[str]  # numbered: sources[0] is cited as [1]
 
     # ── Report Writing ─────────────────────────────────────────────────────────
     # Annotated with merge_dicts so parallel Send() writer agents each write
     # their own section_id key without overwriting other sections.
-    report_sections: Annotated[dict, merge_dicts]   # {section_id: {title, content, instructions}}
-    report_draft: str                               # assembled full draft
-    final_report: str                               # approved final version
+    report_title: str
+    report_sections: Annotated[dict, merge_dicts]  # {section_id: {title, content, instructions, order}}
+    report_draft: str  # assembled full draft
+    final_report: str  # approved final version
     report_format: Literal["markdown", "json", "pdf"]
+    report_metadata: dict  # ReportMetadata plus id, set once saved
 
     # ── Routing / Control Flow ─────────────────────────────────────────────────
-    current_phase: Literal[
-        "init", "planning", "research",
-        "discoveries", "reporting", "final", "end"
-    ]
-    hitl_response_type: str                         # last HITL response type for routing
-    supervisor_retry_count: int                     # tracks re-research loops
+    current_phase: Literal["init", "planning", "research", "discoveries", "reporting", "final", "end"]
+    hitl_response_type: str  # last HITL response type for routing
+    supervisor_retry_count: int  # tracks re-research loops
 
 
 # ── Input Schema ──────────────────────────────────────────────────────────────
 
+
 class AgentInput(TypedDict):
     """What the graph caller passes in to start a session."""
+
     user_id: str
     query: str
-    session_id: Optional[str]       # auto-generated if not provided
+    session_id: str | None  # auto-generated if not provided
     # Optional identity hints — context_loader falls back to memory if absent
-    user_name: Optional[str]
-    user_role: Optional[str]
-    company_name: Optional[str]
+    user_name: str | None
+    user_role: str | None
+    company_name: str | None
+    client_brief: str | None  # what the workspace knows about the client in question
 
 
 # ── Sub-agent State (used as Send() payload — not graph state) ─────────────────
 
+
 class TaskAgentState(TypedDict):
     """State passed to each research task agent via Send()."""
+
     task_id: str
     question: str
-    data_sources: list          # ["company_db", "web"]
-    context: str                # relevant context snippet for this task
+    data_sources: list  # which DataSource values this agent may use
+    context: str  # relevant context snippet for this task
     retry_count: int
-    supervisor_critique: str    # empty on first attempt; supervisor feedback on retry
+    supervisor_critique: str  # empty on first attempt; supervisor feedback on retry
     user_id: str
     messages: Annotated[list, add_messages]
 
 
 class WriterAgentState(TypedDict):
     """State passed to each report writer agent via Send()."""
+
     section_id: str
     section_title: str
-    section_instructions: str   # what this section must cover
-    research_findings: dict     # full findings for reference
+    section_instructions: str  # what this section must cover
+    order: int  # position in the report
+    sources: list  # numbered list the section may cite from
+    research_findings: dict  # full findings for reference
     supervisor_summary: str
-    user_preferences: str       # from memory
-    user_profile: str           # from memory
+    user_preferences: str  # from memory
+    user_profile: str  # from memory
     retry_count: int
     supervisor_critique: str
     user_id: str
@@ -115,66 +141,71 @@ class WriterAgentState(TypedDict):
 
 # ── Structured Output — Research Plan ─────────────────────────────────────────
 
+
 class ResearchTask(BaseModel):
     """A single research sub-task within the overall plan."""
+
     task_id: str = Field(description="Unique identifier, e.g. 'task_1'")
     question: str = Field(description="The specific question this task must answer")
-    data_sources: list[Literal["company_db", "web"]] = Field(
-        description="Which data sources to use"
+    data_sources: list[DataSource] = Field(
+        description="Which sources this task may use. The agent gets no tools for the others."
     )
     priority: Literal["high", "medium", "low"] = Field(default="medium")
     dependencies: list[str] = Field(
-        default_factory=list,
-        description="task_ids that must complete before this task"
+        default_factory=list, description="task_ids that must complete before this task"
     )
 
 
 class ResearchPlan(BaseModel):
     """Structured research plan produced by the planner agent."""
+
     title: str = Field(description="Short title for this research engagement")
     objective: str = Field(description="What we are trying to discover or answer")
     background: str = Field(description="Context and why this research matters")
     tasks: list[ResearchTask] = Field(description="Ordered list of research tasks")
     expected_deliverable: str = Field(description="What the final report should contain")
     frameworks: list[str] = Field(
-        default_factory=list,
-        description="Strategic frameworks to apply (SWOT, Porter's 5, etc.)"
+        default_factory=list, description="Strategic frameworks to apply (SWOT, Porter's 5, etc.)"
     )
+
+
+class FollowUpTasks(BaseModel):
+    """Extra tasks created when a reviewer asks for more research."""
+
+    tasks: list[ResearchTask] = Field(description="1-3 tasks that answer the reviewer's request")
 
 
 # ── Structured Output — Task Agent Findings ───────────────────────────────────
 
+
 class ResearchFinding(BaseModel):
     """What a single task agent returns to the supervisor."""
+
     task_id: str
     answer: str = Field(description="Direct answer to the research question")
     evidence: list[str] = Field(description="Key facts, data points, or quotes found")
     sources: list[str] = Field(description="URLs or document references")
     confidence: Literal["high", "medium", "low"]
-    gaps: str = Field(
-        default="",
-        description="What could not be found or remains uncertain"
-    )
+    gaps: str = Field(default="", description="What could not be found or remains uncertain")
 
 
 # ── Structured Output — Research Supervisor Review ────────────────────────────
 
+
 class SupervisorReview(BaseModel):
     """Supervisor's evaluation of a task agent's finding."""
+
     task_id: str
     approved: bool
-    critique: str = Field(
-        default="",
-        description="Specific feedback if not approved — what to look for"
-    )
+    critique: str = Field(default="", description="Specific feedback if not approved — what to look for")
     follow_up_question: str = Field(
-        default="",
-        description="A more targeted question for the re-dispatched agent"
+        default="", description="A more targeted question for the re-dispatched agent"
     )
 
 
 class SupervisorDiscoveries(BaseModel):
     """Top-level synthesis from research supervisor to show user at HITL Gate 2."""
+
     summary: str = Field(description="2-3 paragraph synthesis of all findings")
     key_discoveries: list[str] = Field(description="Bulleted list of most important discoveries")
     open_questions: list[str] = Field(description="Questions that remain unanswered")
@@ -184,32 +215,22 @@ class SupervisorDiscoveries(BaseModel):
     recommended_next_steps: list[str] = Field(description="What the supervisor recommends doing next")
 
 
-# ── Structured Output — Triage Router ────────────────────────────────────────
-
-class SessionRouter(BaseModel):
-    """Routes the user's input to the appropriate workflow phase."""
-    reasoning: str = Field(description="Step-by-step reasoning")
-    destination: Literal[
-        "new_research",         # start full pipeline
-        "follow_up_question",   # simple Q&A on existing research
-        "report_revision",      # revise existing report
-        "memory_query",         # query the user's memory only
-        "greeting"              # first message of session
-    ]
-
-
 # ── Structured Output — Memory Update ────────────────────────────────────────
+
 
 class MemoryUpdate(BaseModel):
     """LLM-produced targeted memory update."""
+
     chain_of_thought: str = Field(description="What changed and why")
     updated_content: str = Field(description="The complete updated memory profile")
 
 
 # ── Structured Output — Report Metadata ──────────────────────────────────────
 
+
 class ReportMetadata(BaseModel):
     """Metadata for storing the report in Supabase."""
+
     title: str
     topic_tags: list[str]
     project_name: str
@@ -218,6 +239,7 @@ class ReportMetadata(BaseModel):
 
 
 # ── Report Section Plan (used internally by report supervisor) ────────────────
+
 
 class ReportSection(BaseModel):
     section_id: str
@@ -228,26 +250,39 @@ class ReportSection(BaseModel):
 
 class ReportStructure(BaseModel):
     """Planned structure of the report."""
+
+    title: str = Field(description="Report title: specific, under 90 characters")
     sections: list[ReportSection]
-    formatting_notes: str = Field(
-        description="Global formatting instructions based on user preferences"
-    )
+    formatting_notes: str = Field(description="Global formatting instructions based on user preferences")
 
 
-__all__ = [
-    "merge_dicts",
-    "AgentState",
-    "AgentInput",
-    "TaskAgentState",
-    "WriterAgentState",
-    "ResearchTask",
-    "ResearchPlan",
-    "ResearchFinding",
-    "SupervisorReview",
-    "SupervisorDiscoveries",
-    "SessionRouter",
-    "MemoryUpdate",
-    "ReportMetadata",
-    "ReportSection",
-    "ReportStructure",
-]
+# ── Structured Output — Workspace ─────────────────────────────────────────────
+
+
+class ExtractedCommitment(BaseModel):
+    """A promise found in notes from a call or an email thread."""
+
+    statement: str = Field(description="What was promised, as a short imperative phrase")
+    owner: Literal["us", "them"] = Field(description="'us' if our side promised it, 'them' if the client did")
+    owner_name: str = Field(default="", description="The person who promised it, if the text names them")
+    due_on: str = Field(default="", description="Due date as YYYY-MM-DD, or empty if none was given")
+    quote: str = Field(description="The exact words in the text that contain the promise")
+
+
+class ExtractedCommitments(BaseModel):
+    commitments: list[ExtractedCommitment]
+
+
+class EmailDraft(BaseModel):
+    subject: str = Field(description="Subject line, under 70 characters")
+    body: str = Field(description="Plain-text email body, including greeting and sign-off")
+
+
+class ExtractedField(BaseModel):
+    name: str = Field(description="Field name, exactly as listed in the instructions")
+    value: str = Field(description="Normalised value, or empty if the text does not state it")
+    quote: str = Field(default="", description="The exact words in the text this value came from")
+
+
+class ExtractedOrder(BaseModel):
+    fields: list[ExtractedField]

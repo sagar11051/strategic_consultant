@@ -26,8 +26,8 @@ from __future__ import annotations
 from dotenv import load_dotenv
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.store.memory import InMemoryStore
 from langgraph.store.base import BaseStore
+from langgraph.store.memory import InMemoryStore
 
 from strategic_analyst.nodes.context_loader import context_loader, greeting_node
 from strategic_analyst.nodes.hitl_gates import (
@@ -38,8 +38,8 @@ from strategic_analyst.nodes.hitl_gates import (
 from strategic_analyst.nodes.planner import planner_agent
 from strategic_analyst.nodes.report_saver import save_report_node
 from strategic_analyst.schemas import AgentInput, AgentState
-from strategic_analyst.subgraphs.research.research_graph import research_graph
 from strategic_analyst.subgraphs.report.report_graph import report_graph
+from strategic_analyst.subgraphs.research.research_graph import research_graph
 
 load_dotenv()
 
@@ -53,9 +53,9 @@ def _build_builder() -> StateGraph:
     builder.add_node("greeting_node", greeting_node)
     builder.add_node("planner_agent", planner_agent)
     builder.add_node("hitl_plan_gate", hitl_plan_gate)
-    builder.add_node("research_subgraph", research_graph)   # compiled subgraph
+    builder.add_node("research_subgraph", research_graph)  # compiled subgraph
     builder.add_node("hitl_discovery_gate", hitl_discovery_gate)
-    builder.add_node("report_subgraph", report_graph)       # compiled subgraph
+    builder.add_node("report_subgraph", report_graph)  # compiled subgraph
     builder.add_node("hitl_final_gate", hitl_final_gate)
     builder.add_node("save_report_node", save_report_node)
 

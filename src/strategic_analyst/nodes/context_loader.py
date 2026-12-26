@@ -1,147 +1,88 @@
 """
-context_loader.py — Session initialisation node.
+Session start.
 
-Fires parallel async calls to:
-  1. Load all four memory namespaces for the user
-  2. Execute 3 hybrid_search queries based on the user's query
-
-Does NOT call an LLM — purely data loading.
-
-Also contains greeting_node which runs after context is loaded.
+  context_loader  loads the four memory namespaces and searches company documents, in parallel.
+                  No LLM call.
+  greeting_node   opens the session using what memory knows about the user.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
+import logging
 import uuid
 
-from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
 from langgraph.store.base import BaseStore
 
-from strategic_analyst.configuration import AgentConfiguration
+from strategic_analyst.configuration import AgentConfiguration, resolve_user_id
+from strategic_analyst.llm import get_llm
 from strategic_analyst.memory import load_all_memory
 from strategic_analyst.prompts import GREETING_SYSTEM_PROMPT
-from strategic_analyst.schemas import AgentState
+from strategic_analyst.schemas import RESET, AgentState
 from strategic_analyst.tools.rag_tool import hybrid_search
 
+logger = logging.getLogger(__name__)
 
-async def context_loader(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> dict:
-    """
-    Session initialisation node — runs before anything else.
 
-    Parallel actions:
-      - Load all four memory namespaces (user_profile, company_profile,
-        user_preferences, episodic_memory)
-      - Fire 3 hybrid_search queries derived from the user's query
-
-    Returns a full state init dict.
-    """
+async def context_loader(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
     cfg = AgentConfiguration.from_runnable_config(config)
-    # Fallback chain: configurable > AgentInput state field > hardcoded default.
-    # Studio may pass user_id="" when the field is left blank — treat that as unset.
-    user_id = cfg.user_id or state.get("user_id") or "default_user"
-    session_id = cfg.session_id or str(uuid.uuid4())
-    query = state.get("query", "")
+    user_id = resolve_user_id(state, config)
+    query = state.get("query", "").strip()
 
-    # Three query variants: direct, broadened, company-scoped
-    per_query_limit = max(3, cfg.rag_top_k // 3)
-    rag_queries = [
-        query,
-        f"strategic context: {query}",
-        f"company data related to: {query}",
-    ]
+    async def search(text: str) -> str:
+        return await hybrid_search.ainvoke({"query_text": text, "limit": max(3, cfg.rag_top_k // 3)})
 
-    # Memory load runs in a thread (sync store operations)
-    memory_task = asyncio.create_task(
-        asyncio.to_thread(load_all_memory, store, user_id)
+    variants = [query, f"strategic context: {query}", f"company data related to: {query}"] if query else []
+    memory_context, *results = await asyncio.gather(
+        load_all_memory(store, user_id), *(search(v) for v in variants), return_exceptions=True
     )
+    if isinstance(memory_context, BaseException):
+        raise memory_context
 
-    # RAG tasks run concurrently
-    rag_tasks = [
-        asyncio.create_task(
-            hybrid_search.ainvoke({"query_text": q, "limit": per_query_limit})
-        )
-        for q in rag_queries
-        if q.strip()
-    ]
+    chunks: dict[str, dict] = {}
+    for result in results:
+        if isinstance(result, BaseException):
+            logger.warning("Document search failed while loading context: %s", result)
+        elif result.strip():
+            chunks.setdefault(result, {"content": result, "source": "company_db"})
 
-    memory_context = await memory_task
-    rag_results = await asyncio.gather(*rag_tasks, return_exceptions=True)
-
-    # Combine RAG results; skip failed calls gracefully
-    retrieved_chunks: list[dict] = []
-    for result in rag_results:
-        if isinstance(result, Exception):
-            continue
-        if isinstance(result, str) and result.strip():
-            retrieved_chunks.append({"content": result, "source": "company_db"})
-
-    # Seed identity fields from state (caller may have passed hints via AgentInput)
-    # or leave empty — they will be filled by the LLM from memory_context.
     return {
         "user_id": user_id,
-        "session_id": session_id,
-        "user_name": state.get("user_name", ""),
-        "user_role": state.get("user_role", ""),
-        "company_name": state.get("company_name", ""),
+        "session_id": cfg.session_id or state.get("session_id") or str(uuid.uuid4()),
+        "user_name": state.get("user_name") or "",
+        "user_role": state.get("user_role") or "",
+        "company_name": state.get("company_name") or "",
+        "client_brief": state.get("client_brief") or "",
         "memory_context": memory_context,
-        "retrieved_context": retrieved_chunks,
+        "retrieved_context": list(chunks.values()),
         "current_phase": "init",
         "plan_approved": False,
         "supervisor_retry_count": 0,
+        "research_plan": "",
+        "plan_outline": {},
         "research_tasks": [],
-        "research_findings": {},
-        "report_sections": {},
+        "research_findings": {RESET: True},
+        "follow_up": "",
+        "supervisor_summary": "",
+        "discoveries": {},
+        "sources": [],
+        "report_title": "",
+        "report_sections": {RESET: True},
         "report_draft": "",
         "final_report": "",
-        "report_format": state.get("report_format", "markdown"),
-        "research_plan": "",
-        "supervisor_summary": "",
+        "report_format": state.get("report_format") or "pdf",
+        "report_metadata": {},
         "hitl_response_type": "",
     }
 
 
-async def greeting_node(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> dict:
-    """
-    Generates a personalised greeting using the loaded memory context.
-
-    Acknowledges the user by name, references recent work if known,
-    and asks a focused opening question to understand today's goal.
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    memory = state.get("memory_context", {})
-
-    llm = ChatOpenAI(
-        model=cfg.model_name,
-        api_key=os.getenv("OVH_KEY") or os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN"),
-        base_url=os.getenv("OVH_API_BASE_URL", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"),
-        temperature=0.3,
+async def greeting_node(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
+    memory = state["memory_context"]
+    greeting = await get_llm("primary", temperature=0.3).ainvoke(
+        [
+            {"role": "system", "content": GREETING_SYSTEM_PROMPT.format(**memory)},
+            {"role": "user", "content": state.get("query") or "Hello"},
+        ]
     )
-
-    system_prompt = GREETING_SYSTEM_PROMPT.format(
-        user_profile=memory.get("user_profile", ""),
-        company_profile=memory.get("company_profile", ""),
-        user_preferences=memory.get("user_preferences", ""),
-        episodic_memory=memory.get("episodic_memory", ""),
-    )
-
-    greeting: AIMessage = await llm.ainvoke([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": state.get("query", "Hello")},
-    ])
-
-    return {
-        "messages": [greeting],
-        "current_phase": "planning",
-    }
+    return {"messages": [greeting], "current_phase": "planning"}

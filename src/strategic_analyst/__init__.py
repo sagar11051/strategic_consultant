@@ -1,3 +1,1 @@
-from strategic_analyst.main_graph import graph
-
-__all__ = ["graph"]
+"""Multi-agent strategic research with human review, and the client workspace around it."""

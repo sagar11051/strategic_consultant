@@ -1,187 +1,146 @@
 """
-RAG tools for the strategic knowledge base.
+Search over the company's documents and past approved reports (Supabase + pgvector).
 
-Two search methods are exposed as separate LangChain tools so the agent LLM
-can choose which to use and issue multiple queries per turn:
+  hybrid_search        vector + full-text, fused with RRF. The default.
+  semantic_search      vector similarity only, for broad conceptual queries.
+  past_reports_search  reports this user has already approved.
 
-  semantic_search  — pure BGE-M3 vector similarity (cosine distance via pgvector HNSW)
-  hybrid_search    — RRF fusion of vector similarity + BM25 full-text search (DEFAULT)
-
-Both call Supabase RPC functions with the same names (see CLAUDE.md Database Schema §3).
-
-Embedding:
-  - Model : BAAI/bge-m3  (1024 dims)
-  - Client: OVH AI Endpoints HTTP API  (no local model — no download required)
-  - URL   : OVH_EMBEDDING_ENDPOINT_URL  (defaults to OVH BGE-M3 endpoint)
-  - Auth  : Bearer OVH_KEY  (same token used for LLM calls)
-
-Supabase calls:
-  - Sync supabase-py client called via asyncio.run_in_executor for async safety.
+Query embeddings use BGE-M3 (1024 dims) on OVH, the same model the stored chunks were built with.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 from functools import lru_cache
 
-import aiohttp
+import httpx
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
-from supabase import create_client, Client
+from supabase import Client, create_client
+
+from strategic_analyst.configuration import resolve_user_id
+from strategic_analyst.settings import get_settings
+
+NOT_CONNECTED = "Company documents are not connected in this workspace."
 
 
-# ── OVH Embedding API ─────────────────────────────────────────────────────────
-
-_OVH_EMBEDDING_URL_DEFAULT = "https://bge-m3.endpoints.kepler.ai.cloud.ovh.net/api/text2vec"
-
-
-def _get_ovh_token() -> str:
-    """Return OVH auth token. OVH_KEY is the primary; falls back to OVH_AI_ENDPOINTS_ACCESS_TOKEN."""
-    token = os.getenv("OVH_KEY") or os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN")
-    if not token:
-        raise EnvironmentError(
-            "OVH auth token not found. Set OVH_KEY in your .env file."
-        )
-    return token
-
-
-async def _embed_query(text: str) -> list[float]:
-    """
-    Call the OVH BGE-M3 embedding endpoint and return a 1024-dim dense vector.
-
-    Request  : POST OVH_EMBEDDING_ENDPOINT_URL
-               Authorization: Bearer <OVH_KEY>
-               Body: {"inputs": "<text>"}
-
-    Response : [[float, ...]]  (HuggingFace inference API format — list of embeddings)
-               The outer list is the batch dimension; we always send one item.
-    """
-    url   = os.getenv("OVH_EMBEDDING_ENDPOINT_URL", _OVH_EMBEDDING_URL_DEFAULT)
-    token = _get_ovh_token()
-
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
+async def embed(text: str) -> list[float]:
+    """1024-dim BGE-M3 vector for a piece of text."""
+    settings = get_settings()
+    if not settings.ovh_key:
+        raise RuntimeError("OVH_KEY is not set, so text cannot be embedded.")
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.post(
+            settings.ovh_embedding_url,
+            headers={"Authorization": f"Bearer {settings.ovh_key}"},
             json={"inputs": text},
-        ) as resp:
-            resp.raise_for_status()
-            result = await resp.json()
+        )
+        response.raise_for_status()
+        result = response.json()
+    # The endpoint returns a bare vector for one string, or a batch of one.
+    return result[0] if result and isinstance(result[0], list) else result
 
-    # Normalise response shape:
-    #   [[float, ...]]  → result[0]   (batch of 1, HuggingFace format)
-    #   [float, ...]    → result       (bare vector)
-    if isinstance(result, list) and len(result) > 0 and isinstance(result[0], list):
-        return result[0]
-    return result
-
-
-# ── Supabase client (cached sync, called via executor) ────────────────────────
 
 @lru_cache(maxsize=1)
-def _get_supabase() -> Client:
-    return create_client(
-        os.getenv("SUPABASE_URL"),
-        os.getenv("SUPABASE_SERVICE_KEY"),
-    )
+def get_supabase() -> Client:
+    settings = get_settings()
+    return create_client(settings.supabase_url, settings.supabase_service_key)
 
 
-async def _call_rpc(func_name: str, params: dict) -> list[dict]:
-    """Execute a Supabase RPC call in a thread executor (non-blocking)."""
-    client = _get_supabase()
-    loop = asyncio.get_event_loop()
-    response = await loop.run_in_executor(
-        None,
-        lambda: client.rpc(func_name, params).execute(),
-    )
+async def _call_rpc(name: str, params: dict) -> list[dict]:
+    response = await asyncio.to_thread(lambda: get_supabase().rpc(name, params).execute())
     return response.data or []
 
 
-# ── Result formatter ───────────────────────────────────────────────────────────
-
-def _format_results(rows: list[dict], score_label: str = "Relevance") -> str:
+def _format_results(rows: list[dict], score_label: str) -> str:
     if not rows:
         return "No relevant documents found in the knowledge base."
-    parts: list[str] = []
+    parts = []
     for i, row in enumerate(rows, 1):
         heading = f" — {row['heading']}" if row.get("heading") else ""
-        page    = f" (p.{row['page_number']})" if row.get("page_number") else ""
-        score   = row.get("score", 0.0)
+        page = f" (p.{row['page_number']})" if row.get("page_number") else ""
         parts.append(
-            f"[{i}] {row['document_title']}{heading}{page} | {score_label}: {score:.4f}\n"
+            f"[{i}] {row['document_title']}{heading}{page} | {score_label}: {row.get('score', 0.0):.4f}\n"
             f"{row['content']}"
         )
     return "\n\n---\n\n".join(parts)
 
 
-# ── Tool 1: Semantic Search ────────────────────────────────────────────────────
-
-class SemanticSearchInput(BaseModel):
-    query_text: str = Field(description="Natural language question or topic to search for")
-    limit: int = Field(default=10, description="Number of results to return (1–20)")
+class SearchInput(BaseModel):
+    query_text: str = Field(description="Natural language question or search terms")
+    limit: int = Field(default=10, description="Number of results to return (1-20)")
 
 
-@tool(args_schema=SemanticSearchInput)
+@tool(args_schema=SearchInput)
 async def semantic_search(query_text: str, limit: int = 10) -> str:
     """
-    Search the strategic knowledge base using vector similarity (BGE-M3, cosine distance).
+    Search company documents by meaning (vector similarity).
 
-    Best for:
-    - Broad conceptual questions ("what is our competitive position?")
-    - Paraphrased queries where the exact words don't appear in source documents
-    - Finding thematically related content across different phrasings
-
-    Prefer hybrid_search for specific company names, financial figures, metrics,
-    or any query where exact keyword matches matter alongside semantic meaning.
-
-    You can call this tool multiple times with different phrasings of the same question
-    to improve retrieval coverage. Each call is independent.
-
-    Always cite document_title and page_number in your final response.
+    Best for broad conceptual questions and paraphrased queries where the exact words may not
+    appear in the source. Prefer hybrid_search for names, figures, and specific terms.
     """
-    embedding = await _embed_query(query_text)
+    if get_settings().demo:
+        from strategic_analyst.demo.search import search_documents
+
+        return search_documents(query_text, limit)
+    if not get_settings().has_documents:
+        return NOT_CONNECTED
     rows = await _call_rpc(
         "semantic_search",
-        {"query_embedding": embedding, "match_count": min(limit, 20)},
+        {"query_embedding": await embed(query_text), "match_count": max(1, min(limit, 20))},
     )
-    return _format_results(rows, score_label="Similarity")
+    return _format_results(rows, "Similarity")
 
 
-# ── Tool 2: Hybrid Search (DEFAULT) ───────────────────────────────────────────
-
-class HybridSearchInput(BaseModel):
-    query_text: str = Field(description="Natural language question or search terms")
-    limit: int = Field(default=10, description="Number of results to return (1–20)")
-
-
-@tool(args_schema=HybridSearchInput)
+@tool(args_schema=SearchInput)
 async def hybrid_search(query_text: str, limit: int = 10) -> str:
     """
-    Search the strategic knowledge base using vector similarity AND BM25 keyword
-    matching, fused via Reciprocal Rank Fusion (RRF).
+    Search company documents by meaning and by keyword, fused into one ranking.
 
-    DEFAULT SEARCH — use this for most queries, especially:
-    - Specific company names, product names, brand terms
-    - Financial figures, percentages, dates, and metrics
-    - Technical or industry-specific terminology
-    - Any query where exact keyword matches matter alongside semantic meaning
-
-    You can call this tool multiple times with different phrasings, or break a
-    complex question into focused sub-queries for broader coverage.
-
-    Always cite document_title and page_number in your final response.
+    DEFAULT SEARCH. Use it for company and product names, figures, dates, metrics, and industry
+    terms. Call it several times with different phrasings, or split a complex question into
+    focused sub-queries. Cite document titles and page numbers.
     """
-    embedding = await _embed_query(query_text)
+    if get_settings().demo:
+        from strategic_analyst.demo.search import search_documents
+
+        return search_documents(query_text, limit)
+    if not get_settings().has_documents:
+        return NOT_CONNECTED
     rows = await _call_rpc(
         "hybrid_search",
         {
-            "query_embedding": embedding,
-            "query_text":      query_text,
-            "match_count":     min(limit, 20),
+            "query_embedding": await embed(query_text),
+            "query_text": query_text,
+            "match_count": max(1, min(limit, 20)),
         },
     )
-    return _format_results(rows, score_label="RRF Score")
+    return _format_results(rows, "RRF score")
+
+
+@tool
+async def past_reports_search(query_text: str, config: RunnableConfig) -> str:
+    """
+    Search reports this user has already approved.
+
+    Use it before researching from scratch: earlier work may already answer part of the question.
+    """
+    if get_settings().demo:
+        return "No earlier approved report covers this question."
+    if not get_settings().has_documents:
+        return NOT_CONNECTED
+    rows = await _call_rpc(
+        "match_report_chunks",
+        {
+            "query_embedding": await embed(query_text),
+            "target_user_id": resolve_user_id({}, config),
+            "match_count": 5,
+        },
+    )
+    if not rows:
+        return "No earlier approved report covers this question."
+    return "\n\n---\n\n".join(
+        f"[{i}] Past report {row['report_id']} | Similarity: {row['similarity']:.4f}\n{row['content']}"
+        for i, row in enumerate(rows, 1)
+    )

@@ -1,272 +1,193 @@
 """
-supervisor.py — Research subgraph supervisor nodes.
+Research supervisor.
 
-Three nodes live here:
-  research_supervisor    — entry: reads research_tasks, fans out via Send()
-  supervisor_review      — post task_agent: reviews each finding, re-dispatches or continues
-  discovery_synthesiser  — final: synthesises all findings → supervisor_summary
+  research_supervisor    turns any follow-up request into tasks, then fans tasks out with Send()
+  supervisor_review      checks each new finding; sends weak ones back with a critique
+  discovery_synthesiser  writes the summary shown at gate 2
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
 from langgraph.store.base import BaseStore
 from langgraph.types import Command, Send
 
-from strategic_analyst.configuration import AgentConfiguration
-from strategic_analyst.nodes.memory_writer import trigger_memory_update
+from strategic_analyst.configuration import AgentConfiguration, resolve_user_id
+from strategic_analyst.llm import get_llm
+from strategic_analyst.memory import remember
 from strategic_analyst.prompts import (
     DISCOVERY_SYNTHESIS_PROMPT,
+    FOLLOW_UP_PROMPT,
     SUPERVISOR_REVIEW_PROMPT,
 )
-from strategic_analyst.schemas import AgentState, SupervisorDiscoveries, SupervisorReview
+from strategic_analyst.schemas import AgentState, FollowUpTasks, SupervisorDiscoveries, SupervisorReview
+from strategic_analyst.tools.base import available_sources, describe_sources
 
-_OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
 
-
-def _ovh_llm(**kwargs) -> ChatOpenAI:
-    return ChatOpenAI(
-        api_key=os.getenv("OVH_KEY") or os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN"),
-        base_url=os.getenv("OVH_API_BASE_URL", _OVH_BASE),
-        **kwargs,
+def _send(state: AgentState, task: dict, critique: str = "", retry: int = 0) -> Send:
+    context = [state.get("client_brief") or "", *(c["content"] for c in state["retrieved_context"][:3])]
+    return Send(
+        "task_agent",
+        {
+            "task_id": task["task_id"],
+            "question": task["question"],
+            "data_sources": task["data_sources"],
+            "context": "\n\n".join(c for c in context if c),
+            "retry_count": retry,
+            "supervisor_critique": critique,
+            "user_id": state["user_id"],
+            "messages": [],
+        },
     )
 
 
-# ── Node 1: Research Supervisor (dispatch) ────────────────────────────────────
+async def research_supervisor(state: AgentState, config: RunnableConfig, store: BaseStore) -> Command:
+    """Dispatch every task that has no approved finding yet."""
+    tasks = list(state["research_tasks"])
 
-async def research_supervisor(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> Command:
-    """
-    Entry node of the research subgraph.
-
-    Reads research_tasks from state (structured by the planner) and fans them
-    out in parallel via Send(), one Send per task.
-
-    No LLM call here — the task list is already structured. The supervisor's
-    role at this stage is allocation, not reasoning.
-    """
-    tasks = state.get("research_tasks", [])
-    context_chunks = state.get("retrieved_context", [])
-    user_id = state.get("user_id", "")
-
-    # Give each task agent a slice of the retrieved context as a head-start
-    context_snippet = "\n\n".join(
-        chunk.get("content", "")
-        for chunk in context_chunks[:3]
-        if chunk.get("content")
-    )
-
-    task_sends = [
-        Send(
-            "task_agent",
-            {
-                "task_id": task["task_id"],
-                "question": task["question"],
-                "data_sources": task.get("data_sources", ["company_db", "web"]),
-                "context": context_snippet,
-                "retry_count": 0,
-                "supervisor_critique": "",
-                "user_id": user_id,
-                "messages": [],
-            },
+    if state.get("follow_up"):
+        workspace_id = AgentConfiguration.from_runnable_config(config).workspace_id
+        extra: FollowUpTasks = await (
+            get_llm("primary")
+            .with_structured_output(FollowUpTasks)
+            .ainvoke(
+                [
+                    {
+                        "role": "system",
+                        "content": FOLLOW_UP_PROMPT.format(
+                            query=state["query"],
+                            summary=state["supervisor_summary"],
+                            available_sources=describe_sources(workspace_id),
+                        ),
+                    },
+                    {"role": "user", "content": state["follow_up"]},
+                ]
+            )
         )
-        for task in tasks
-    ]
+        allowed = available_sources(workspace_id)
+        for i, task in enumerate(extra.tasks[:3], len(tasks) + 1):
+            tasks.append(
+                {
+                    **task.model_dump(),
+                    "task_id": f"task_{i}",
+                    "data_sources": [s for s in task.data_sources if s in allowed],
+                    "dependencies": [],
+                }
+            )
 
+    findings = state["research_findings"]
+    pending = [t for t in tasks if not findings.get(t["task_id"], {}).get("approved")]
     return Command(
-        goto=task_sends,
+        goto=[_send(state, t) for t in pending] or "discovery_synthesiser",
         update={
+            "research_tasks": tasks,
+            "follow_up": "",
             "current_phase": "research",
             "messages": [
-                {
-                    "role": "assistant",
-                    "content": (
-                        f"Dispatching {len(tasks)} research task(s) in parallel: "
-                        + ", ".join(t["task_id"] for t in tasks)
-                    ),
-                }
+                {"role": "assistant", "content": f"Researching {len(pending)} task(s) in parallel."}
             ],
         },
     )
 
 
-# ── Node 2: Supervisor Review ─────────────────────────────────────────────────
-
 async def supervisor_review(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
+    state: AgentState, config: RunnableConfig, store: BaseStore
 ) -> Command[Literal["task_agent", "discovery_synthesiser"]]:
-    """
-    Runs after all task_agents finish (or after a retry round).
+    """Review findings that are not approved yet. After the retry limit, accept what there is."""
+    findings = state["research_findings"]
+    retry = state.get("supervisor_retry_count", 0)
+    pending = [t for t in state["research_tasks"] if not findings.get(t["task_id"], {}).get("approved")]
 
-    For each task:
-      - If a finding exists → LLM reviews it (SupervisorReview)
-        - approved  → keep finding
-        - rejected  → re-dispatch via Send("task_agent", ...)
-      - If no finding → re-dispatch immediately
+    if retry >= AgentConfiguration.from_runnable_config(config).max_supervisor_retries:
+        return Command(goto="discovery_synthesiser")
 
-    When all tasks are approved (or max retries hit) → goto discovery_synthesiser.
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    findings = state.get("research_findings", {})
-    tasks = state.get("research_tasks", [])
-    retry_count = state.get("supervisor_retry_count", 0)
-    user_id = state.get("user_id", cfg.user_id)
+    llm = get_llm("primary", temperature=0.0).with_structured_output(SupervisorReview)
 
-    # If max retries hit, accept whatever we have
-    if retry_count >= cfg.max_supervisor_retries:
-        return Command(goto="discovery_synthesiser", update={})
-
-    review_llm = _ovh_llm(
-        model=cfg.model_name,
-        temperature=0.0,
-    ).with_structured_output(SupervisorReview)
-
-    re_dispatch: list[Send] = []
-
-    for task in tasks:
-        task_id = task["task_id"]
-        finding = findings.get(task_id)
-
+    async def review(task: dict) -> SupervisorReview:
+        finding = findings.get(task["task_id"])
         if finding is None:
-            # Task agent never returned — re-dispatch
-            re_dispatch.append(
-                Send(
-                    "task_agent",
-                    {
-                        "task_id": task_id,
-                        "question": task["question"],
-                        "data_sources": task.get("data_sources", ["company_db", "web"]),
-                        "context": "",
-                        "retry_count": retry_count + 1,
-                        "supervisor_critique": "No findings were returned. Please retry the research task.",
-                        "user_id": user_id,
-                        "messages": [],
-                    },
-                )
+            return SupervisorReview(
+                task_id=task["task_id"], approved=False, critique="No finding was returned."
             )
-            continue
-
-        # Review the finding
-        review: SupervisorReview = await review_llm.ainvoke([
-            {"role": "system", "content": SUPERVISOR_REVIEW_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Task question: {task['question']}\n\n"
-                    f"Finding:\n{json.dumps(finding, indent=2, default=str)}"
-                ),
-            },
-        ])
-
-        if not review.approved:
-            re_dispatch.append(
-                Send(
-                    "task_agent",
-                    {
-                        "task_id": task_id,
-                        "question": review.follow_up_question or task["question"],
-                        "data_sources": task.get("data_sources", ["company_db", "web"]),
-                        "context": "",
-                        "retry_count": retry_count + 1,
-                        "supervisor_critique": review.critique,
-                        "user_id": user_id,
-                        "messages": [],
-                    },
-                )
-            )
-
-    if re_dispatch:
-        return Command(
-            goto=re_dispatch,
-            update={"supervisor_retry_count": retry_count + 1},
+        return await llm.ainvoke(
+            [
+                {"role": "system", "content": SUPERVISOR_REVIEW_PROMPT},
+                {
+                    "role": "user",
+                    "content": f"Task question: {task['question']}\n\n"
+                    f"Finding:\n{json.dumps(finding, indent=2, default=str)}",
+                },
+            ]
         )
 
-    return Command(goto="discovery_synthesiser", update={})
-
-
-# ── Node 3: Discovery Synthesiser ─────────────────────────────────────────────
-
-async def discovery_synthesiser(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> dict:
-    """
-    Synthesises all approved research findings into a SupervisorDiscoveries object.
-    Stores the summary in state and writes key discoveries to episodic memory.
-    Routes to END (returns to main graph where hitl_discovery_gate awaits).
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    findings = state.get("research_findings", {})
-    memory = state.get("memory_context", {})
-    user_id = state.get("user_id", cfg.user_id)
-
-    findings_text = "\n\n".join(
-        f"**{task_id}:** {data.get('answer', '')}"
-        for task_id, data in findings.items()
-    ) or "No research findings available."
-
-    synthesis_llm = _ovh_llm(
-        model=cfg.model_name,
-        temperature=0.2,
-    ).with_structured_output(SupervisorDiscoveries)
-
-    discoveries: SupervisorDiscoveries = await synthesis_llm.ainvoke([
-        {
-            "role": "system",
-            "content": DISCOVERY_SYNTHESIS_PROMPT.format(
-                user_profile=memory.get("user_profile", ""),
-                user_preferences=memory.get("user_preferences", ""),
-            ),
+    reviews = list(zip(pending, await asyncio.gather(*(review(t) for t in pending)), strict=True))
+    approved = {t["task_id"]: {**findings[t["task_id"]], "approved": True} for t, r in reviews if r.approved}
+    rejected = [
+        _send(state, {**t, "question": r.follow_up_question or t["question"]}, r.critique, retry + 1)
+        for t, r in reviews
+        if not r.approved
+    ]
+    outcome = f"{len(approved)} accepted" + (f", {len(rejected)} sent back for more" if rejected else "")
+    return Command(
+        goto=rejected or "discovery_synthesiser",
+        update={
+            "research_findings": approved,
+            "supervisor_retry_count": retry + 1 if rejected else retry,
+            "messages": [{"role": "assistant", "content": f"Reviewed findings: {outcome}"}],
         },
-        {
-            "role": "user",
-            "content": f"Research findings to synthesise:\n\n{findings_text}",
-        },
-    ])
-
-    # Write key discoveries to episodic memory
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    discoveries_bullet = "\n".join(f"- {d}" for d in discoveries.key_discoveries)
-    await trigger_memory_update(
-        store=store,
-        user_id=user_id,
-        namespace_type="episodic_memory",
-        context_messages=[
-            {
-                "role": "user",
-                "content": (
-                    f"On {today}, completed a research phase. Key discoveries:\n"
-                    f"{discoveries_bullet}"
-                ),
-            }
-        ],
-        update_reason="Research phase completed. Record key discoveries as temporal notes.",
-        model_name=cfg.utility_model_name,
     )
 
+
+async def discovery_synthesiser(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
+    """Summarise all findings and number their sources, so report sections can cite them."""
+    findings = state["research_findings"]
+    memory = state["memory_context"]
+    findings_text = "\n\n".join(
+        f"**{tid}** (confidence: {f['confidence']}): {f['answer']}"
+        + (f"\nGaps: {f['gaps']}" if f.get("gaps") else "")
+        for tid, f in findings.items()
+    )
+    discoveries: SupervisorDiscoveries = await (
+        get_llm("primary", temperature=0.2)
+        .with_structured_output(SupervisorDiscoveries)
+        .ainvoke(
+            [
+                {
+                    "role": "system",
+                    "content": DISCOVERY_SYNTHESIS_PROMPT.format(
+                        user_profile=memory["user_profile"], user_preferences=memory["user_preferences"]
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Research findings to synthesise:\n\n{findings_text or 'None were found.'}",
+                },
+            ]
+        )
+    )
+
+    today = datetime.now(UTC).date().isoformat()
+    bullets = "\n".join(f"- {d}" for d in discoveries.key_discoveries)
+    await remember(
+        store,
+        resolve_user_id(state, config),
+        "episodic_memory",
+        f"On {today}, researched '{state['query']}'. Key discoveries:\n{bullets}",
+        "Research phase completed. Record key discoveries as dated notes.",
+    )
     return {
         "supervisor_summary": discoveries.summary,
+        "discoveries": discoveries.model_dump(),
+        "sources": list(
+            dict.fromkeys(s.strip() for f in findings.values() for s in f["sources"] if s.strip())
+        ),
         "current_phase": "discoveries",
         "messages": [
-            {
-                "role": "assistant",
-                "content": (
-                    f"**Research Complete**\n\n{discoveries.summary}\n\n"
-                    f"**Key Discoveries:**\n"
-                    + "\n".join(f"- {d}" for d in discoveries.key_discoveries)
-                ),
-            }
+            {"role": "assistant", "content": f"{discoveries.summary}\n\n**Key discoveries:**\n{bullets}"}
         ],
     }

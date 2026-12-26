@@ -1,277 +1,157 @@
 """
-supervisor.py — Report subgraph supervisor nodes.
+Report supervisor.
 
-Three nodes live here:
-  report_supervisor  — entry: plans sections, fans out via Send()
-  section_reviewer   — post writer_agent: reviews each section, re-dispatches or continues
-  report_assembler   — final: assembles all sections into report_draft
+  report_supervisor  plans the sections, then fans them out with Send()
+  section_reviewer   checks new sections; sends weak ones back with a critique
+  report_assembler   joins sections in order and appends the source list. No LLM: a model asked to
+                     "polish" a whole report can drop paragraphs or change figures.
 """
 
 from __future__ import annotations
 
-import os
+import asyncio
+import re
 from typing import Literal
 
 from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
 from langgraph.store.base import BaseStore
 from langgraph.types import Command, Send
 
 from strategic_analyst.configuration import AgentConfiguration
-from strategic_analyst.prompts import (
-    REPORT_ASSEMBLER_PROMPT,
-    REPORT_SUPERVISOR_SYSTEM_PROMPT,
-    SECTION_REVIEW_PROMPT,
-)
-from strategic_analyst.schemas import (
-    AgentState,
-    ReportStructure,
-    SupervisorReview,
-)
-
-_OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
-# Assembler uses main model (long-context not needed for final polish pass)
-_ASSEMBLER_MODEL = "gpt-oss-20b"
+from strategic_analyst.llm import get_llm
+from strategic_analyst.prompts import REPORT_SUPERVISOR_SYSTEM_PROMPT, SECTION_REVIEW_PROMPT
+from strategic_analyst.schemas import RESET, AgentState, ReportStructure, SupervisorReview
 
 
-def _ovh_llm(**kwargs) -> ChatOpenAI:
-    return ChatOpenAI(
-        api_key=os.getenv("OVH_KEY") or os.getenv("OVH_AI_ENDPOINTS_ACCESS_TOKEN"),
-        base_url=os.getenv("OVH_API_BASE_URL", _OVH_BASE),
-        **kwargs,
+def _send(
+    state: AgentState, section_id: str, title: str, instructions: str, order: int, critique: str = ""
+) -> Send:
+    memory = state["memory_context"]
+    return Send(
+        "writer_agent",
+        {
+            "section_id": section_id,
+            "section_title": title,
+            "section_instructions": instructions,
+            "order": order,
+            "sources": state["sources"],
+            "research_findings": state["research_findings"],
+            "supervisor_summary": state["supervisor_summary"],
+            "user_preferences": memory["user_preferences"],
+            "user_profile": memory["user_profile"],
+            "supervisor_critique": critique,
+            "user_id": state["user_id"],
+            "messages": [],
+        },
     )
 
 
-# ── Node 1: Report Supervisor (section planning + dispatch) ───────────────────
-
-async def report_supervisor(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> Command:
-    """
-    Entry node of the report subgraph.
-
-    Plans the report structure via LLM (ReportStructure), then dispatches each
-    section to a writer_agent via Send() for parallel execution.
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    memory = state.get("memory_context", {})
-    findings = state.get("research_findings", {})
-    supervisor_summary = state.get("supervisor_summary", "")
-    research_plan = state.get("research_plan", "")
-    user_id = state.get("user_id", cfg.user_id)
-
-    structure_llm = _ovh_llm(
-        model=cfg.model_name,
-        temperature=0.1,
-    ).with_structured_output(ReportStructure)
-
-    structure: ReportStructure = await structure_llm.ainvoke([
-        {
-            "role": "system",
-            "content": REPORT_SUPERVISOR_SYSTEM_PROMPT.format(
-                user_profile=memory.get("user_profile", ""),
-                user_preferences=memory.get("user_preferences", ""),
-                company_profile=memory.get("company_profile", ""),
-            ),
-        },
-        {
-            "role": "user",
-            "content": (
-                f"Research Plan:\n{research_plan}\n\n"
-                f"Research Summary:\n{supervisor_summary}\n\n"
-                "Plan the report structure and dispatch all sections."
-            ),
-        },
-    ])
-
-    section_sends = [
-        Send(
-            "writer_agent",
-            {
-                "section_id": section.section_id,
-                "section_title": section.title,
-                "section_instructions": (
-                    section.instructions
-                    + f"\nTarget approximately {section.word_count_target} words."
-                ),
-                "research_findings": findings,
-                "supervisor_summary": supervisor_summary,
-                "user_preferences": memory.get("user_preferences", ""),
-                "user_profile": memory.get("user_profile", ""),
-                "retry_count": 0,
-                "supervisor_critique": "",
-                "user_id": user_id,
-                "messages": [],
-            },
+async def report_supervisor(state: AgentState, config: RunnableConfig, store: BaseStore) -> Command:
+    memory = state["memory_context"]
+    structure: ReportStructure = await (
+        get_llm("primary")
+        .with_structured_output(ReportStructure)
+        .ainvoke(
+            [
+                {
+                    "role": "system",
+                    "content": REPORT_SUPERVISOR_SYSTEM_PROMPT.format(
+                        user_profile=memory["user_profile"],
+                        user_preferences=memory["user_preferences"],
+                        company_profile=memory["company_profile"],
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Research plan:\n{state['research_plan']}\n\n"
+                    f"Research summary:\n{state['supervisor_summary']}\n\nPlan the report.",
+                },
+            ]
         )
-        for section in structure.sections
-    ]
-
-    section_names = ", ".join(s.title for s in structure.sections)
+    )
     return Command(
-        goto=section_sends,
+        goto=[
+            _send(
+                state,
+                f"section_{i}",
+                s.title,
+                f"{s.instructions}\nTarget about {s.word_count_target} words.\n{structure.formatting_notes}",
+                i,
+            )
+            for i, s in enumerate(structure.sections, 1)
+        ],
         update={
+            "report_title": structure.title,
+            "report_sections": {RESET: True},
             "current_phase": "reporting",
             "messages": [
-                {
-                    "role": "assistant",
-                    "content": (
-                        f"Starting report with {len(structure.sections)} sections: {section_names}. "
-                        f"Global formatting: {structure.formatting_notes}"
-                    ),
-                }
+                {"role": "assistant", "content": f"Writing {len(structure.sections)} sections in parallel."}
             ],
         },
     )
 
 
-# ── Node 2: Section Reviewer ──────────────────────────────────────────────────
-
 async def section_reviewer(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
+    state: AgentState, config: RunnableConfig, store: BaseStore
 ) -> Command[Literal["writer_agent", "report_assembler"]]:
-    """
-    Runs after all writer_agents finish (or after a retry round).
+    sections = state["report_sections"]
+    retry = state.get("supervisor_retry_count", 0)
+    if retry >= AgentConfiguration.from_runnable_config(config).max_supervisor_retries:
+        return Command(goto="report_assembler")
 
-    Reviews each written section for quality and completeness.
-    Re-dispatches rejected sections via Send(); proceeds to report_assembler
-    when all sections are approved or max retries hit.
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    sections = state.get("report_sections", {})
-    retry_count = state.get("supervisor_retry_count", 0)
-    findings = state.get("research_findings", {})
-    memory = state.get("memory_context", {})
-    supervisor_summary = state.get("supervisor_summary", "")
-    user_id = state.get("user_id", cfg.user_id)
+    llm = get_llm("utility", temperature=0.0).with_structured_output(SupervisorReview)
+    pending = [(sid, s) for sid, s in sections.items() if not s.get("approved")]
 
-    if retry_count >= cfg.max_supervisor_retries:
-        return Command(goto="report_assembler", update={})
-
-    review_llm = _ovh_llm(
-        model=cfg.utility_model_name,
-        temperature=0.0,
-    ).with_structured_output(SupervisorReview)
-
-    re_dispatch: list[Send] = []
-
-    for section_id, section_data in sections.items():
-        review: SupervisorReview = await review_llm.ainvoke([
-            {"role": "system", "content": SECTION_REVIEW_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Section title: {section_data.get('title', section_id)}\n"
-                    f"Instructions were: {section_data.get('instructions', '')}\n\n"
-                    f"Section content:\n{section_data.get('content', '')}"
-                ),
-            },
-        ])
-
-        if not review.approved:
-            re_dispatch.append(
-                Send(
-                    "writer_agent",
-                    {
-                        "section_id": section_id,
-                        "section_title": section_data.get("title", section_id),
-                        "section_instructions": section_data.get("instructions", ""),
-                        "research_findings": findings,
-                        "supervisor_summary": supervisor_summary,
-                        "user_preferences": memory.get("user_preferences", ""),
-                        "user_profile": memory.get("user_profile", ""),
-                        "retry_count": retry_count + 1,
-                        "supervisor_critique": review.critique,
-                        "user_id": user_id,
-                        "messages": [],
-                    },
-                )
-            )
-
-    if re_dispatch:
-        return Command(
-            goto=re_dispatch,
-            update={"supervisor_retry_count": retry_count + 1},
+    async def review(section: dict) -> SupervisorReview:
+        return await llm.ainvoke(
+            [
+                {"role": "system", "content": SECTION_REVIEW_PROMPT},
+                {
+                    "role": "user",
+                    "content": f"Section title: {section['title']}\n"
+                    f"Instructions were: {section['instructions']}\n\n"
+                    f"Section content:\n{section['content'] or '(empty)'}",
+                },
+            ]
         )
 
-    return Command(goto="report_assembler", update={})
-
-
-# ── Node 3: Report Assembler ──────────────────────────────────────────────────
-
-async def report_assembler(
-    state: AgentState,
-    config: RunnableConfig,
-    store: BaseStore,
-) -> dict:
-    """
-    Combines all approved sections into a single polished report draft.
-    Applies a final polish pass using the long-context model.
-    Stores the result in report_draft.
-    """
-    cfg = AgentConfiguration.from_runnable_config(config)
-    sections = state.get("report_sections", {})
-    memory = state.get("memory_context", {})
-
-    # Order sections by section_id (section_1, section_2, ...) for logical ordering
-    def _sort_key(item: tuple) -> str:
-        sid = item[0]
-        # Extract trailing integer for proper numeric sort
-        parts = sid.rsplit("_", 1)
-        try:
-            return f"{parts[0]}_{int(parts[-1]):04d}"
-        except (ValueError, IndexError):
-            return sid
-
-    ordered_sections = sorted(sections.items(), key=_sort_key)
-
-    combined = "\n\n---\n\n".join(
-        f"## {data.get('title', sid)}\n\n{data.get('content', '')}"
-        for sid, data in ordered_sections
+    reviews = list(zip(pending, await asyncio.gather(*(review(s) for _, s in pending)), strict=True))
+    rejected = [
+        _send(state, sid, s["title"], s["instructions"], s["order"], r.critique)
+        for (sid, s), r in reviews
+        if not r.approved
+    ]
+    return Command(
+        goto=rejected or "report_assembler",
+        update={
+            "report_sections": {sid: {**s, "approved": True} for (sid, s), r in reviews if r.approved},
+            "supervisor_retry_count": retry + 1 if rejected else retry,
+        },
     )
 
-    if not combined.strip():
-        return {
-            "report_draft": "No sections were written.",
-            "current_phase": "final",
-            "messages": [{"role": "assistant", "content": "Report assembly failed — no sections available."}],
-        }
 
-    assembler_llm = _ovh_llm(
-        model=_ASSEMBLER_MODEL,
-        temperature=0.2,
-    )
-
-    polished = await assembler_llm.ainvoke([
-        {
-            "role": "system",
-            "content": REPORT_ASSEMBLER_PROMPT.format(
-                user_preferences=memory.get("user_preferences", ""),
-                user_profile=memory.get("user_profile", ""),
-            ),
-        },
-        {
-            "role": "user",
-            "content": (
-                "Assemble the following sections into a polished, publication-ready report:\n\n"
-                + combined
-            ),
-        },
-    ])
-
-    draft = polished.content if hasattr(polished, "content") else str(polished)
-
+async def report_assembler(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
+    sections = sorted(state["report_sections"].values(), key=lambda s: s["order"])
     return {
-        "report_draft": draft,
+        "report_draft": assemble(state["report_title"], sections, state["sources"]),
         "current_phase": "final",
-        "messages": [
-            {
-                "role": "assistant",
-                "content": "Report draft assembled and ready for your review.",
-            }
-        ],
+        "messages": [{"role": "assistant", "content": "Report draft ready for review."}],
     }
+
+
+def assemble(title: str, sections: list[dict], sources: list[str]) -> str:
+    parts = [f"# {title}"]
+    parts += [f"## {s['title']}\n\n{_clean(s['title'], s['content'], len(sources))}" for s in sections]
+    if sources:
+        parts.append("## Sources\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(sources, 1)))
+    return "\n\n".join(parts)
+
+
+def _clean(title: str, content: str, source_count: int) -> str:
+    """Drop a repeated section title and any citation that points at no source."""
+    first, _, rest = content.strip().partition("\n")
+    if first.startswith("#") and first.lstrip("# ").strip().lower() == title.strip().lower():
+        content = rest.strip()
+    return re.sub(
+        r" ?\[(\d{1,3})\](?!\()", lambda m: m[0] if 1 <= int(m[1]) <= source_count else "", content
+    ).strip()

@@ -1,43 +1,39 @@
-# Environment & secrets
+# Secrets and local settings
 .env
 .env.local
 .secrets/
+mcp_servers.json
+
+# Local data
+.data/
 
 # Python
 __pycache__/
 *.py[cod]
-*.pyo
 .venv/
 venv/
 env/
 *.egg-info/
 dist/
 build/
-.eggs/
-*.egg
-uv.lock
 
-# LangGraph / LangSmith
+# Web
+node_modules/
+
+# Tools
+.langgraph_api/
 .langgraph_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# IDE
+# Editors and OS
 .vscode/settings.json
 .idea/
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-
-# OS
 .DS_Store
 Thumbs.db
-desktop.ini
 
 # Logs
 *.log
 logs/
-
-# Test / coverage
-.pytest_cache/
-.coverage
-htmlcov/

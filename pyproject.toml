@@ -1,45 +1,57 @@
 [project]
-name = "strategic-analyst-agent"
-version = "0.1.0"
-description = "Personalised ambient strategic analyst agent built on LangGraph"
+name = "strategic-consultant"
+version = "0.2.0"
+description = "Client workspace for traditional B2B teams: multi-agent research with human review, order intake with an exception queue, CRM context, email drafts and PDF reports."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    # LangGraph core
-    "langgraph>=0.2.0",
-    "langgraph-cli[inmem]>=0.4.0",
-    "langgraph-checkpoint-postgres>=3.0.4",
+    # Agent orchestration
+    "langgraph>=1.3,<2",
+    "langgraph-checkpoint-postgres>=3.3,<4",
+    "langchain-core>=1.9,<2",
+    "langchain-openai>=1.8,<2",
 
-    # LangChain ecosystem
-    "langchain>=0.3.0",
-    "langchain-core>=0.3.0",
-    "langchain-openai>=0.2.0",
-    "langchain-community>=0.3.0",
-    "langsmith>=0.2.0",
+    # Data and search
+    "supabase>=2.34,<3",
+    "tavily-python>=0.8,<1",
+    "sqlalchemy[asyncio]>=2.1,<3",
+    "aiosqlite>=0.22,<1",
+    "psycopg[binary,pool]>=3.3,<4",
 
-    # Supabase
-    "supabase>=2.4.0",
-    "vecs>=0.4.0",
-    "psycopg[binary]>=3.1.0",
+    # Workspace API
+    "fastapi>=0.168,<1",
+    "uvicorn>=0.58,<1",
+    "python-multipart>=0.0.20",
+    "httpx>=0.28,<1",
+    "pydantic>=2.14,<3",
+    "python-dotenv>=1.1",
 
-    # Web search
-    "tavily-python>=0.3.0",
-
-    # Utilities
-    "python-dotenv>=1.0.0",
-    "pydantic>=2.0.0",
-    "aiohttp>=3.9.0",
-
-    # Report generation
-    "markdown>=3.5.0",
+    # Documents
+    "typst>=0.15,<0.16",
+    "markdown-it-py>=4.4,<5",
+    "pypdf>=7.4,<8",
 ]
 
 [project.optional-dependencies]
+# Bring your own MCP servers as extra research tools.
+mcp = ["langchain-mcp-adapters>=0.3.2,<0.4"]
+
+[project.scripts]
+strategic-consultant = "strategic_analyst.cli:main"
+
+[dependency-groups]
+# LangGraph Studio (`langgraph dev`).
+studio = ["langgraph-cli[inmem]>=0.5.2,<1"]
 dev = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0",
-    "pytest-env>=1.1.0",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "pytest-xdist>=3.8",
+    "ruff>=0.14",
 ]
+
+[tool.uv]
+# Studio needs mcp>=2.3 while langchain-mcp-adapters still needs mcp<2.
+conflicts = [[{ extra = "mcp" }, { group = "studio" }]]
 
 [build-system]
 requires = ["hatchling"]
@@ -50,3 +62,13 @@ packages = ["src/strategic_analyst"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]

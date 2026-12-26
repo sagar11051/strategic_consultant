@@ -78,6 +78,7 @@ section > .button.quiet, .panel > .button.quiet { margin-left: -0.5rem; }
 .field { display: grid; gap: 0.3rem; margin-bottom: 1rem; }
 .field label { font-weight: 500; }
 .hint, .meta { color: var(--soft); font-size: 0.92rem; }
+.lines { white-space: pre-line; }
 input:not([type="checkbox"], [type="file"]), select, textarea { width: 100%; padding: 0.5rem 0.65rem; border: 1px solid #9fb1b7; border-radius: 4px; background: var(--paper); color: inherit; font: inherit; }
 textarea { resize: vertical; field-sizing: content; min-height: 2.6rem; max-height: 40rem; }
 input[readonly], textarea[readonly] { background: var(--ground); border-color: var(--line); }

@@ -114,7 +114,7 @@ async def hitl_plan_gate(
             "The user edited a research plan. Original questions:\n"
             + "\n".join(f"- {t['question']}" for t in tasks)
             + f"\nTheir version:\n{questions}",
-            "User edited a research plan. Note what this shows about preferred scope and depth.",
+            "User edited one research plan. Only a lasting way of working belongs in the profile.",
         )
         # The user has already said exactly what they want, so their list runs as written.
         return Command(
@@ -155,7 +155,9 @@ async def hitl_discovery_gate(
     state: AgentState, config: RunnableConfig, store: BaseStore
 ) -> Command[Literal["research_subgraph", "report_subgraph", "__end__"]]:
     findings = state["research_findings"]
-    preview = "\n\n".join(f"**{tid}:** {str(f.get('answer', ''))[:400]}" for tid, f in findings.items())
+    preview = "\n\n".join(
+        f"**{f.get('question', tid)}** {str(f.get('answer', ''))[:400]}" for tid, f in findings.items()
+    )
     kind, args = _ask(
         "Review Research Discoveries",
         {"discoveries": state.get("discoveries") or {}, "findings": findings},
@@ -182,7 +184,7 @@ async def hitl_discovery_gate(
             resolve_user_id(state, config),
             "user_preferences",
             f"User asked for deeper research on: {request}",
-            "User asked for more research. Update depth preferences.",
+            "User asked a follow-up on one topic. Only a lasting way of working belongs in the profile.",
         )
         return _more_research(request)
 
@@ -222,7 +224,7 @@ async def hitl_final_gate(
             user_id,
             "user_preferences",
             f"User approved a report in {report_format} format titled '{state.get('report_title', '')}'.",
-            "User approved a report. Confirm preferred format and style.",
+            "User approved a report in this format.",
         )
         return Command(
             goto="save_report_node",
@@ -237,7 +239,7 @@ async def hitl_final_gate(
     if kind == "edit":
         sections = state["report_sections"]
         changes = {
-            sid: {**sections[sid], **new}
+            sid: {**sections[sid], **new, "concern": ""}
             for sid, new in (_edited(args, "report_sections") or {}).items()
             if sid in sections
         }
@@ -247,7 +249,7 @@ async def hitl_final_gate(
             user_id,
             "user_preferences",
             f"The user rewrote these report sections:\n\n{changed[:4000]}",
-            "User edited report sections. Note what this shows about preferred style.",
+            "User edited report sections. Only a lasting preference on style belongs in the profile.",
         )
         return Command(
             goto="report_subgraph",

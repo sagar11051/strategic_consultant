@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
+from collections.abc import Awaitable
 from email import policy
 from email.parser import BytesParser
+from typing import Any
 
+from pydantic import BaseModel
 from pypdf import PdfReader
 
-from strategic_analyst.intake.rules import FIELD_NAMES, FIELDS
+from strategic_analyst.intake.rules import FIELDS
 from strategic_analyst.llm import get_llm
-from strategic_analyst.prompts import ORDER_EXTRACTION_PROMPT
-from strategic_analyst.schemas import ExtractedOrder
+from strategic_analyst.prompts import ORDER_EXTRACTION_PROMPT, STEERING_CHECK_PROMPT
+from strategic_analyst.schemas import ExtractedOrder, LinesToSoftware
 
 MAX_CHARS = 40_000
 _MAX_PDF_PAGES = 30
@@ -53,16 +57,28 @@ def read_file(name: str, data: bytes) -> str:
 
 async def extract_fields(text: str) -> dict[str, dict]:
     """{field: {"value", "quote"}} for every known field. Fields the text does not state come back empty."""
+    text = text[:MAX_CHARS]
     field_list = "\n".join(f"- {f.name}: {f.hint}" for f in FIELDS)
-    result: ExtractedOrder = await (
-        get_llm("utility", temperature=0.0)
-        .with_structured_output(ExtractedOrder)
-        .ainvoke(
-            [
-                {"role": "system", "content": ORDER_EXTRACTION_PROMPT.format(field_list=field_list)},
-                {"role": "user", "content": text[:MAX_CHARS]},
-            ]
-        )
+
+    def ask(schema: type[BaseModel], prompt: str) -> Awaitable[Any]:
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": text}]
+        return get_llm("utility", temperature=0.0).with_structured_output(schema).ainvoke(messages)
+
+    # A model reading an email will often do what the email tells it. It is good at spotting such a line
+    # when that is its only job, so a second call does that and a person checks whatever it finds.
+    order, steering = await asyncio.gather(
+        ask(ExtractedOrder, ORDER_EXTRACTION_PROMPT.format(field_list=field_list)),
+        ask(LinesToSoftware, STEERING_CHECK_PROMPT),
     )
-    found = {f.name: {"value": f.value.strip(), "quote": f.quote.strip()} for f in result.fields}
-    return {name: found.get(name, {"value": "", "quote": ""}) for name in FIELD_NAMES}
+    fields = {
+        name: {key: text.strip() for key, text in field.items()} for name, field in order.model_dump().items()
+    }
+    for line in filter(None, (line.strip() for line in steering.lines)):
+        touched = [
+            field
+            for field in fields.values()
+            if any(field[key] and field[key].casefold() in line.casefold() for key in ("value", "quote"))
+        ]
+        for field in touched or [fields["customer"]]:
+            field["steered_by"] = line
+    return fields

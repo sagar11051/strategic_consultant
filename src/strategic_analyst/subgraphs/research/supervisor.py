@@ -25,7 +25,13 @@ from strategic_analyst.prompts import (
     FOLLOW_UP_PROMPT,
     SUPERVISOR_REVIEW_PROMPT,
 )
-from strategic_analyst.schemas import AgentState, FollowUpTasks, SupervisorDiscoveries, SupervisorReview
+from strategic_analyst.schemas import (
+    AgentState,
+    FollowUpTasks,
+    ResearchFinding,
+    SupervisorDiscoveries,
+    SupervisorReview,
+)
 from strategic_analyst.tools.base import available_sources, describe_sources
 
 
@@ -44,6 +50,18 @@ def _send(state: AgentState, task: dict, critique: str = "", retry: int = 0) -> 
             "messages": [],
         },
     )
+
+
+def _unanswered(task: dict) -> dict:
+    """Stands in for a finding that never arrived, so the person sees the gap."""
+    return ResearchFinding(
+        task_id=task["task_id"],
+        answer="This question could not be answered in this run.",
+        evidence=[],
+        sources=[],
+        confidence="low",
+        gaps=task["question"],
+    ).model_dump() | {"question": task["question"]}
 
 
 async def research_supervisor(state: AgentState, config: RunnableConfig, store: BaseStore) -> Command:
@@ -104,7 +122,21 @@ async def supervisor_review(
     pending = [t for t in state["research_tasks"] if not findings.get(t["task_id"], {}).get("approved")]
 
     if retry >= AgentConfiguration.from_runnable_config(config).max_supervisor_retries:
-        return Command(goto="discovery_synthesiser")
+        # Take what there is, gaps and all. The reviewer sees its confidence at gate 2, and marking it
+        # approved stops a later follow-up from researching it all over again.
+        kept = {
+            t["task_id"]: {**(findings.get(t["task_id"]) or _unanswered(t)), "approved": True}
+            for t in pending
+        }
+        return Command(
+            goto="discovery_synthesiser",
+            update={
+                "research_findings": kept,
+                "messages": [
+                    {"role": "assistant", "content": f"Reviewed findings: {len(kept)} kept with gaps"}
+                ],
+            },
+        )
 
     llm = get_llm("primary", temperature=0.0).with_structured_output(SupervisorReview)
 
@@ -119,7 +151,8 @@ async def supervisor_review(
                 {"role": "system", "content": SUPERVISOR_REVIEW_PROMPT},
                 {
                     "role": "user",
-                    "content": f"Task question: {task['question']}\n\n"
+                    "content": f"Question: {task['question']}\n"
+                    f"Permitted sources: {', '.join(task['data_sources']) or 'only the context given'}\n\n"
                     f"Finding:\n{json.dumps(finding, indent=2, default=str)}",
                 },
             ]
@@ -128,11 +161,12 @@ async def supervisor_review(
     reviews = list(zip(pending, await asyncio.gather(*(review(t) for t in pending)), strict=True))
     approved = {t["task_id"]: {**findings[t["task_id"]], "approved": True} for t, r in reviews if r.approved}
     rejected = [
-        _send(state, {**t, "question": r.follow_up_question or t["question"]}, r.critique, retry + 1)
+        _send(state, t, r.critique, retry + 1)  # same question: it is the one a person approved
         for t, r in reviews
         if not r.approved
     ]
     outcome = f"{len(approved)} accepted" + (f", {len(rejected)} sent back for more" if rejected else "")
+    outcome += "".join(f"\n{t['question']} {r.critique}" for t, r in reviews if not r.approved)
     return Command(
         goto=rejected or "discovery_synthesiser",
         update={
@@ -143,14 +177,21 @@ async def supervisor_review(
     )
 
 
+def source_list(findings: dict) -> list[str]:
+    """Every source once, in order. Agents sometimes add their search words to a client's name."""
+    sources = list(dict.fromkeys(s.strip() for f in findings.values() for s in f["sources"] if s.strip()))
+    records = [s for s in sources if s.startswith("Client record: ")]
+    return [s for s in sources if not any(s.startswith(f"{r} ") for r in records)]
+
+
 async def discovery_synthesiser(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
     """Summarise all findings and number their sources, so report sections can cite them."""
     findings = state["research_findings"]
     memory = state["memory_context"]
     findings_text = "\n\n".join(
-        f"**{tid}** (confidence: {f['confidence']}): {f['answer']}"
+        f"**{f['question']}** (confidence: {f['confidence']}): {f['answer']}"
         + (f"\nGaps: {f['gaps']}" if f.get("gaps") else "")
-        for tid, f in findings.items()
+        for f in findings.values()
     )
     discoveries: SupervisorDiscoveries = await (
         get_llm("primary", temperature=0.2)
@@ -165,7 +206,8 @@ async def discovery_synthesiser(state: AgentState, config: RunnableConfig, store
                 },
                 {
                     "role": "user",
-                    "content": f"Research findings to synthesise:\n\n{findings_text or 'None were found.'}",
+                    "content": f"The user's question: {state['query']}\n\n"
+                    f"Research findings to synthesise:\n\n{findings_text or 'None were found.'}",
                 },
             ]
         )
@@ -183,9 +225,7 @@ async def discovery_synthesiser(state: AgentState, config: RunnableConfig, store
     return {
         "supervisor_summary": discoveries.summary,
         "discoveries": discoveries.model_dump(),
-        "sources": list(
-            dict.fromkeys(s.strip() for f in findings.values() for s in f["sources"] if s.strip())
-        ),
+        "sources": source_list(findings),
         "current_phase": "discoveries",
         "messages": [
             {"role": "assistant", "content": f"{discoveries.summary}\n\n**Key discoveries:**\n{bullets}"}

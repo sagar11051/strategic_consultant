@@ -24,4 +24,8 @@ async def client_lookup(query: str, config: RunnableConfig) -> str:
     from strategic_analyst.workspace.briefs import find_client_briefs
 
     briefs = await find_client_briefs(workspace_id, query)
-    return "\n\n---\n\n".join(briefs) if briefs else f"No client matches '{query}'."
+    return (
+        "\n\n---\n\n".join(briefs)
+        if briefs
+        else "Nothing found. This tool only holds clients, by name, domain, or industry."
+    )

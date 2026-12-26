@@ -17,6 +17,7 @@ class AgentConfiguration:
     workspace_id: str = ""
     rag_top_k: int = 10
     max_supervisor_retries: int = 2
+    max_section_rewrites: int = 1
 
     @classmethod
     def from_runnable_config(cls, config: RunnableConfig | None = None) -> AgentConfiguration:

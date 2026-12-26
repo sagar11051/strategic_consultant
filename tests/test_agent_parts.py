@@ -15,6 +15,8 @@ from strategic_analyst.integrations.crm import HubSpotCRM
 from strategic_analyst.memory import get_memory, load_all_memory, locate, update_memory, write_memory
 from strategic_analyst.reports.blocks import parse, split_report
 from strategic_analyst.reports.pdf import render_pdf
+from strategic_analyst.schemas import WorkedFigure
+from strategic_analyst.subgraphs.report.figures import unsupported, work_out
 from strategic_analyst.tools import base
 
 # ── Memory ───────────────────────────────────────────────────────────────────
@@ -181,3 +183,171 @@ def test_studio_graph_imports_without_a_checkpointer():
     from strategic_analyst.main_graph import graph
 
     assert graph.checkpointer is None and graph.store is None
+
+
+# ── Supervisor and tool loop ─────────────────────────────────────────────────
+
+
+def _review_state(retry: int) -> dict:
+    task = {"task_id": "task_1", "question": "How often were they late?", "data_sources": ["crm"]}
+    finding = {"question": task["question"], "answer": "Not recorded.", "confidence": "low"}
+    return {
+        "research_tasks": [task],
+        "research_findings": {"task_1": finding},
+        "supervisor_retry_count": retry,
+        "retrieved_context": [],
+        "client_brief": "",
+        "user_id": "a",
+    }
+
+
+async def _review(store, monkeypatch, retry: int):
+    from strategic_analyst.demo.model import DemoChatModel
+    from strategic_analyst.subgraphs.research.supervisor import supervisor_review
+
+    rejection = {"task_id": "task_1", "approved": False, "critique": "Read the March note."}
+    monkeypatch.setattr(DemoChatModel, "_SupervisorReview", lambda *_: rejection)
+    return await supervisor_review(_review_state(retry), {"configurable": {}}, store)
+
+
+async def test_a_retry_keeps_the_question_that_was_approved(store, monkeypatch):
+    command = await _review(store, monkeypatch, retry=0)
+    (send,) = command.goto
+    assert send.arg["question"] == "How often were they late?"
+    assert send.arg["supervisor_critique"] == "Read the March note."
+
+
+async def test_a_finding_kept_after_the_last_retry_is_not_researched_again(store, monkeypatch):
+    command = await _review(store, monkeypatch, retry=2)
+    assert command.goto == "discovery_synthesiser"
+    assert command.update["research_findings"]["task_1"]["approved"] is True
+
+
+async def test_a_question_nobody_could_answer_is_shown_as_a_gap(store):
+    from strategic_analyst.subgraphs.research.supervisor import supervisor_review
+
+    state = {**_review_state(retry=2), "research_findings": {}}
+    command = await supervisor_review(state, {"configurable": {}}, store)
+    finding = command.update["research_findings"]["task_1"]
+    assert finding["question"] == finding["gaps"] == "How often were they late?"
+    assert finding["confidence"] == "low"
+
+
+def test_a_client_record_is_listed_once_whatever_the_agent_searched_for():
+    from strategic_analyst.subgraphs.research.supervisor import source_list
+
+    record = "Client record: Tidewell Homeware"
+    findings = {
+        "task_1": {"sources": [f"{record} freight", "Rate card (p.1)"]},
+        "task_2": {"sources": [record]},
+    }
+    assert source_list(findings) == ["Rate card (p.1)", record]
+
+
+async def test_the_loop_says_when_a_search_repeats_itself_but_not_when_it_fails(store):
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+
+    from strategic_analyst.tools.loop import run_tool_loop
+
+    @tool
+    def lookup(query: str) -> str:
+        """Look something up."""
+        if query == "broken":
+            raise RuntimeError("timed out")
+        return "ten days of stock"
+
+    queries = iter(["stock", "warehouse stock", "broken", "broken"])
+
+    class Model:
+        async def ainvoke(self, _history):
+            query = next(queries, None)
+            calls = [{"name": "lookup", "args": {"query": query}, "id": str(query)}] if query else []
+            return AIMessage(content="", tool_calls=calls)
+
+    session = await run_tool_loop(
+        Model(), [lookup], [], store=store, user_id="a", config={}, max_iterations=6
+    )
+    replies = [m["content"] for m in session.messages if isinstance(m, dict)]
+    assert replies[0] == "ten days of stock"
+    assert "nothing more here" in replies[1]
+    assert replies[2] == replies[3] and "timed out" in replies[3]
+
+
+# ── Structured answers ───────────────────────────────────────────────────────
+
+
+async def test_a_reply_cut_off_in_endless_spaces_is_asked_for_again_on_one_line(monkeypatch):
+    """Seen with a live model: indented JSON that never stopped adding spaces."""
+    from openai import AsyncOpenAI
+
+    from strategic_analyst import llm
+    from strategic_analyst.schemas import MemoryUpdate
+    from strategic_analyst.settings import Settings
+
+    good = json.dumps({"chain_of_thought": "", "updated_content": "Name: A"})
+    replies = iter([("{   ", "length"), (good, "stop")])
+    asked = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content))
+        content, reason = next(replies)
+        message = {"role": "assistant", "content": content}
+        choice = {"index": 0, "message": message, "finish_reason": reason}
+        usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        body = {"id": "1", "object": "chat.completion", "created": 0, "model": "m"}
+        return httpx.Response(200, json={**body, "choices": [choice], "usage": usage})
+
+    monkeypatch.setattr(llm, "get_settings", lambda: Settings(demo=False, ovh_key="invented"))
+    model = llm.get_llm("utility")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    model.async_client = AsyncOpenAI(api_key="invented", http_client=client).chat.completions
+    model.root_async_client = AsyncOpenAI(api_key="invented", http_client=client)
+
+    result = await model.with_structured_output(MemoryUpdate).ainvoke(
+        [{"role": "system", "content": "Update it."}, {"role": "user", "content": "I am A"}]
+    )
+    assert result.updated_content == "Name: A"
+    assert len(asked) == 2
+    assert "single line" in asked[0]["messages"][0]["content"]
+
+
+# ── Figures in reports ───────────────────────────────────────────────────────
+
+
+FOUND = "LCL is EUR 118 per cbm. A container is EUR 2,450 plus EUR 260. Average 24 cbm a week."
+
+
+def _worked(*expressions: str) -> list[str]:
+    figures = [WorkedFigure(label="x", expression=e, unit="EUR") for e in expressions]
+    return [line.split(" = ")[-1] for line in work_out(figures, FOUND).splitlines()]
+
+
+def test_code_does_the_sums_and_later_figures_can_use_earlier_ones():
+    assert _worked("24 * 118", "2450 + 260", "2832 - 2710", "2710 / 118") == [
+        "2,832 EUR",
+        "2,710 EUR",
+        "122 EUR",
+        "22.97 EUR",
+    ]
+
+
+def test_sums_are_read_with_the_units_models_add():
+    assert _worked("LCL_weekly_cost = 24 cbm * 118 EUR per cbm") == ["2,832 EUR"]
+    assert _worked("24\u202fcbm\u202f×\u202f118\u202fEUR/cbm", "(2\u202f450 EUR + 260 EUR) / 118") == [
+        "2,832 EUR",
+        "22.97 EUR",
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["24 * 95", "2450 *", "2450 / 0", "24 ** 118", "__import__('os')", "weekly_cost / 118", ""],
+)
+def test_a_sum_with_an_unknown_number_or_anything_but_arithmetic_is_left_out(expression):
+    assert _worked(expression) == []
+
+
+def test_numbers_that_came_from_nowhere_are_listed_for_the_reviewer():
+    text = "At 24 cbm the container saves EUR 122 [1], and 95.5% arrive on time. See 3 steps."
+    assert unsupported(text, FOUND + " Saving: 122") == ["95.5"]

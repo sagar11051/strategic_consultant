@@ -114,7 +114,8 @@ export type Finding = {
   confidence: "high" | "medium" | "low";
   gaps: string;
 };
-export type Section = { title: string; content: string; order: number };
+/** `concern` is what the reviewer still disputes after the section was corrected once. */
+export type Section = { title: string; content: string; order: number; concern?: string };
 
 export type Gate =
   | {

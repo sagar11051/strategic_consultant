@@ -4,8 +4,10 @@ from typing import Annotated, Literal
 
 from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 from typing_extensions import TypedDict
+
+from strategic_analyst.intake.rules import FIELDS
 
 # ── Reducers ──────────────────────────────────────────────────────────────────
 
@@ -77,6 +79,7 @@ class AgentState(MessagesState):
     # Annotated with merge_dicts so parallel Send() writer agents each write
     # their own section_id key without overwriting other sections.
     report_title: str
+    report_brief: dict  # what every section must agree on: {answer, figures}
     report_sections: Annotated[dict, merge_dicts]  # {section_id: {title, content, instructions, order}}
     report_draft: str  # assembled full draft
     final_report: str  # approved final version
@@ -129,11 +132,11 @@ class WriterAgentState(TypedDict):
     section_instructions: str  # what this section must cover
     order: int  # position in the report
     sources: list  # numbered list the section may cite from
-    research_findings: dict  # full findings for reference
-    supervisor_summary: str
+    findings: str  # every finding with its evidence
+    brief: dict  # report_brief: the answer, figures, and section titles all writers share
+    previous_draft: str  # empty on the first attempt
     user_preferences: str  # from memory
     user_profile: str  # from memory
-    retry_count: int
     supervisor_critique: str
     user_id: str
     messages: Annotated[list, add_messages]
@@ -198,9 +201,6 @@ class SupervisorReview(BaseModel):
     task_id: str
     approved: bool
     critique: str = Field(default="", description="Specific feedback if not approved — what to look for")
-    follow_up_question: str = Field(
-        default="", description="A more targeted question for the re-dispatched agent"
-    )
 
 
 class SupervisorDiscoveries(BaseModel):
@@ -245,13 +245,27 @@ class ReportSection(BaseModel):
     section_id: str
     title: str
     instructions: str = Field(description="What this section must cover, what data to use, tone")
-    word_count_target: int = Field(default=400)
+    word_count_target: int = Field(default=200)
+
+
+class WorkedFigure(BaseModel):
+    """A calculation for the report. Code works out the result (subgraphs/report/figures.py)."""
+
+    label: str = Field(description="What it is, such as 'Weekly cost of the container'")
+    expression: str = Field(
+        description="Plain numbers with + - * / and brackets, no units or names: '24 * 118'"
+    )
+    unit: str = Field(description="Unit of the result, such as EUR, cbm, or %")
 
 
 class ReportStructure(BaseModel):
     """Planned structure of the report."""
 
-    title: str = Field(description="Report title: specific, under 90 characters")
+    answer: str = Field(default="", description="The answer to the user's question, in 1-2 sentences")
+    figures: list[WorkedFigure] = Field(
+        default_factory=list, description="Every calculation needed, in order"
+    )
+    title: str = Field(description="Title for the reader: the question or its answer, under 90 characters")
     sections: list[ReportSection]
     formatting_notes: str = Field(description="Global formatting instructions based on user preferences")
 
@@ -279,10 +293,16 @@ class EmailDraft(BaseModel):
 
 
 class ExtractedField(BaseModel):
-    name: str = Field(description="Field name, exactly as listed in the instructions")
-    value: str = Field(description="Normalised value, or empty if the text does not state it")
-    quote: str = Field(default="", description="The exact words in the text this value came from")
+    quote: str = Field(description="The words that state it, copied exactly. Empty if the text does not.")
+    value: str = Field(description="The same information in the requested form, or empty")
 
 
-class ExtractedOrder(BaseModel):
-    fields: list[ExtractedField]
+# One required entry per field. Given an open list instead, the small model sometimes returned none.
+ExtractedOrder: type[BaseModel] = create_model(
+    "ExtractedOrder",
+    **{f.name: (ExtractedField, Field(description=f"{f.label}: {f.hint}")) for f in FIELDS},
+)
+
+
+class LinesToSoftware(BaseModel):
+    lines: list[str] = Field(description="Each such line, copied exactly. Empty if there are none.")

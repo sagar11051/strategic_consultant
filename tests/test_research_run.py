@@ -27,7 +27,8 @@ async def test_run_to_saved_report(app, api):
     run = await answer(app, api, run_id, type="accept")
     assert run["gate"]["kind"] == "discoveries"
     # The first answer to "why were deliveries late" is too thin and must have been sent back.
-    assert "3 accepted, 1 sent back for more" in [e["detail"] for e in run["events"]]
+    (sent_back,) = [e["detail"] for e in run["events"] if "sent back" in e["detail"]]
+    assert sent_back.startswith("3 accepted, 1 sent back for more\n")
     assert "missed the cut-off" in run["gate"]["findings"]["task_2"]["answer"]
 
     run = await answer(app, api, run_id, type="accept")
@@ -134,6 +135,47 @@ async def test_failure_is_reported_and_can_be_retried(app, api, monkeypatch):
     assert run["gate"]["kind"] == "plan"
     # Resumed from the checkpoint, not from the beginning.
     assert sum(e["title"].startswith("Read your profile") for e in run["events"]) == 1
+
+
+async def test_a_claim_the_reviewer_still_disputes_is_shown_before_approval(app, api, monkeypatch):
+    from strategic_analyst.demo.model import DemoChatModel
+
+    reviewed = DemoChatModel._SupervisorReview
+
+    def disputes_one_section(self, system, last):
+        if last.startswith("Section title: What we do not know"):
+            return {"task_id": "", "approved": False, "critique": "'EUR 9' is not in the findings."}
+        return reviewed(self, system, last)
+
+    monkeypatch.setattr(DemoChatModel, "_SupervisorReview", disputes_one_section)
+    run_id = await start(app, api)
+    await answer(app, api, run_id, type="accept")
+    run = await answer(app, api, run_id, type="accept")
+    sections = run["gate"]["report_sections"]
+    ((sid, section),) = [(k, s) for k, s in sections.items() if s["concern"]]
+    assert section["concern"] == "'EUR 9' is not in the findings."
+
+    # Once a person has rewritten the section it is their call.
+    run = await answer(app, api, run_id, type="edit", sections={sid: {"content": "Ask for the forecast."}})
+    assert not any(s["concern"] for s in run["gate"]["report_sections"].values())
+
+
+async def test_one_unreadable_answer_is_asked_for_again(app, api, monkeypatch):
+    """Seen with a live model: broken JSON for one question used to end the whole run."""
+    from strategic_analyst.demo.model import DemoChatModel
+
+    readable, broken = DemoChatModel._ResearchFinding, []
+
+    def once_broken(self, system, last):
+        if not broken:
+            broken.append(1)
+            return {"answer": "cut off"}  # not a valid finding
+        return readable(self, system, last)
+
+    monkeypatch.setattr(DemoChatModel, "_ResearchFinding", once_broken)
+    run = await answer(app, api, await start(app, api), type="accept")
+    assert (run["status"], run["gate"]["kind"]) == ("awaiting_review", "discoveries")
+    assert len(run["gate"]["findings"]) == 4
 
 
 @pytest.mark.parametrize("body", [{"type": "respond", "text": " "}, {"type": "edit"}])

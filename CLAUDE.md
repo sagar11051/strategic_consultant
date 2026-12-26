@@ -47,7 +47,7 @@ src/strategic_analyst/
   cli.py                   ← demo | serve | create-user | doctor
   nodes/                   ← context_loader, planner, hitl_gates, report_saver
   subgraphs/research/      ← supervisor, task_agent, research_graph
-  subgraphs/report/        ← supervisor, writer_agent, report_graph (assembly is plain code)
+  subgraphs/report/        ← supervisor, writer_agent, report_graph; figures.py does the sums, and assembly is plain code
   tools/                   ← tools, base.py registry, loop.py (the shared tool loop)
   intake/                  ← booking email → fields (extract.py), then fixed checks (rules.py)
   integrations/            ← crm.py, order_webhook.py, mail.py, apps.py (MCP)
@@ -400,7 +400,10 @@ async with AsyncPostgresSaver.from_conn_string(os.getenv("SUPABASE_DB_URL")) as 
 - Use `async` for all Supabase and external API calls.
 - Prompts live in `prompts.py` only — no inline prompt strings in node files.
 - Tool definitions use `@tool` decorator or Pydantic class pattern (see reference doc Section 8).
-- Structured outputs use `llm.with_structured_output(PydanticModel)`.
+- Structured outputs use `get_llm(role).with_structured_output(PydanticModel)`. `OVHChat` in `llm.py` handles the ways these models break JSON, so do not build `ChatOpenAI` directly.
+- Give the utility model one job per call and a fixed set of fields. With an open list of fields, or two jobs at once, it returned empty lists or never stopped.
+- Text from outside the company can steer a model. Never rely on a prompt to prevent it: detect it in a separate call and make a person look (`intake/extract.py`).
+- Report arithmetic goes through `subgraphs/report/figures.py`. Writers use its results and never calculate.
 - Import LangGraph primitives at top: `from langgraph.graph import StateGraph, START, END`, `from langgraph.types import interrupt, Command`.
 
 ---

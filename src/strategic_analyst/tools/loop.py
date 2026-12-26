@@ -12,6 +12,11 @@ from langgraph.store.base import BaseStore
 
 from strategic_analyst.memory import get_memory, update_memory
 
+_REPEAT = (
+    "This returned exactly what an earlier call returned, so there is nothing more here. "
+    "Search for something different, or finish with what you have."
+)
+
 
 @dataclass
 class LoopResult:
@@ -71,6 +76,7 @@ async def run_tool_loop(
     by_name = {t.name: t for t in tools}
     result = LoopResult(messages=[])
     history = list(messages)
+    seen: set[str] = set()
 
     for _ in range(max_iterations):
         response = await llm.ainvoke(history)
@@ -88,6 +94,10 @@ async def run_tool_loop(
             break
 
         outputs = await asyncio.gather(*(_run_tool(c, by_name, store, user_id, config) for c in calls))
+        # A small source gives the same answer to every phrasing. Say so, or the model keeps asking.
+        # A repeated error is left alone: a failed search does not mean the answer is missing.
+        outputs = [_REPEAT if o in seen else o for o in outputs]
+        seen.update(o for o in outputs if not o.startswith("Tool error"))
         replies = [
             {"role": "tool", "content": out, "tool_call_id": c["id"]}
             for c, out in zip(calls, outputs, strict=True)

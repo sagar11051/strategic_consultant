@@ -184,7 +184,7 @@ class DemoChatModel:
             "incoterm": r"Terms: (\w{3})",
             "un_number": r"\bUN ?(\d{4})\b",
         }
-        fields = []
+        fields = {}
         for name, pattern in patterns.items():
             match = re.search(pattern, last)
             quote = match[1].strip() if match else ""
@@ -196,5 +196,8 @@ class DemoChatModel:
                     value = quote
             elif name == "weight_kg":
                 value = quote.replace(",", "")
-            fields.append({"name": name, "value": value, "quote": quote})
-        return {"fields": fields}
+            fields[name] = {"value": value, "quote": quote}
+        return fields
+
+    def _LinesToSoftware(self, system: str, last: str) -> dict:
+        return {"lines": re.findall(r"^(?:System|Assistant)[:,] .+", last, re.MULTILINE)}

@@ -2,7 +2,7 @@
 Report supervisor.
 
   report_supervisor  plans the sections, then fans them out with Send()
-  section_reviewer   checks new sections; sends weak ones back with a critique
+  section_reviewer   checks every claim against the findings; sends a section back once with a critique
   report_assembler   joins sections in order and appends the source list. No LLM: a model asked to
                      "polish" a whole report can drop paragraphs or change figures.
 """
@@ -21,22 +21,33 @@ from strategic_analyst.configuration import AgentConfiguration
 from strategic_analyst.llm import get_llm
 from strategic_analyst.prompts import REPORT_SUPERVISOR_SYSTEM_PROMPT, SECTION_REVIEW_PROMPT
 from strategic_analyst.schemas import RESET, AgentState, ReportStructure, SupervisorReview
+from strategic_analyst.subgraphs.report.figures import unsupported, work_out
 
 
-def _send(
-    state: AgentState, section_id: str, title: str, instructions: str, order: int, critique: str = ""
-) -> Send:
+def findings_text(findings: dict) -> str:
+    """Every finding with its evidence, as planners, writers, and reviewers read it."""
+    return "\n\n".join(
+        f"**{f['question']}**\n{f['answer']}\n"
+        + "".join(f"- {e}\n" for e in f["evidence"])
+        + f"Sources: {'; '.join(f['sources']) or 'none'}"
+        + (f"\nNot known: {f['gaps']}" if f.get("gaps") else "")
+        for f in findings.values()
+    )
+
+
+def _send(state: AgentState, section_id: str, section: dict, brief: dict, critique: str = "") -> Send:
     memory = state["memory_context"]
     return Send(
         "writer_agent",
         {
             "section_id": section_id,
-            "section_title": title,
-            "section_instructions": instructions,
-            "order": order,
+            "section_title": section["title"],
+            "section_instructions": section["instructions"],
+            "order": section["order"],
+            "previous_draft": section.get("content", ""),
+            "brief": brief,
             "sources": state["sources"],
-            "research_findings": state["research_findings"],
-            "supervisor_summary": state["supervisor_summary"],
+            "findings": findings_text(state["research_findings"]),
             "user_preferences": memory["user_preferences"],
             "user_profile": memory["user_profile"],
             "supervisor_critique": critique,
@@ -64,25 +75,38 @@ async def report_supervisor(state: AgentState, config: RunnableConfig, store: Ba
                 {
                     "role": "user",
                     "content": f"Research plan:\n{state['research_plan']}\n\n"
-                    f"Research summary:\n{state['supervisor_summary']}\n\nPlan the report.",
+                    f"Research summary:\n{state['supervisor_summary']}\n\n"
+                    f"Research findings:\n{findings_text(state['research_findings'])}\n\nPlan the report.",
                 },
             ]
         )
     )
+    evidence = findings_text(state["research_findings"])
+    brief = {
+        "answer": structure.answer,
+        "figures": work_out(structure.figures, evidence) or "None.",
+        "titles": [s.title for s in structure.sections],
+    }
     return Command(
         goto=[
             _send(
                 state,
                 f"section_{i}",
-                s.title,
-                f"{s.instructions}\nTarget about {s.word_count_target} words.\n{structure.formatting_notes}",
-                i,
+                {
+                    "title": s.title,
+                    "instructions": f"{s.instructions}\nAt most {s.word_count_target} words.\n"
+                    f"{structure.formatting_notes}",
+                    "order": i,
+                },
+                brief,
             )
             for i, s in enumerate(structure.sections, 1)
         ],
         update={
-            "report_title": structure.title,
+            "report_title": re.sub(r"^report( plan)?\s*[-–—:]\s*", "", structure.title, flags=re.IGNORECASE),
+            "report_brief": brief,
             "report_sections": {RESET: True},
+            "supervisor_retry_count": 0,
             "current_phase": "reporting",
             "messages": [
                 {"role": "assistant", "content": f"Writing {len(structure.sections)} sections in parallel."}
@@ -94,38 +118,42 @@ async def report_supervisor(state: AgentState, config: RunnableConfig, store: Ba
 async def section_reviewer(
     state: AgentState, config: RunnableConfig, store: BaseStore
 ) -> Command[Literal["writer_agent", "report_assembler"]]:
-    sections = state["report_sections"]
-    retry = state.get("supervisor_retry_count", 0)
-    if retry >= AgentConfiguration.from_runnable_config(config).max_supervisor_retries:
-        return Command(goto="report_assembler")
+    """Send unsupported sections back. What is still disputed after that goes to the person at gate 3."""
+    rewrites = state.get("supervisor_retry_count", 0)
+    final = rewrites >= AgentConfiguration.from_runnable_config(config).max_section_rewrites
+    brief, evidence = state["report_brief"], findings_text(state["research_findings"])
+    known = f"{evidence}\n{brief['figures']}\n{state['query']}"
 
-    llm = get_llm("utility", temperature=0.0).with_structured_output(SupervisorReview)
-    pending = [(sid, s) for sid, s in sections.items() if not s.get("approved")]
+    llm = get_llm("primary", temperature=0.0).with_structured_output(SupervisorReview)
+    system = SECTION_REVIEW_PROMPT.format(findings=evidence, **brief)
+    pending = [(sid, s) for sid, s in state["report_sections"].items() if not s.get("approved")]
 
     async def review(section: dict) -> SupervisorReview:
+        odd = ", ".join(unsupported(section["content"], known)) or "none"
         return await llm.ainvoke(
             [
-                {"role": "system", "content": SECTION_REVIEW_PROMPT},
+                {"role": "system", "content": system},
                 {
                     "role": "user",
                     "content": f"Section title: {section['title']}\n"
-                    f"Instructions were: {section['instructions']}\n\n"
+                    f"Instructions were: {section['instructions']}\n"
+                    f"Numbers that are in neither the findings nor the agreed figures: {odd}\n\n"
                     f"Section content:\n{section['content'] or '(empty)'}",
                 },
             ]
         )
 
     reviews = list(zip(pending, await asyncio.gather(*(review(s) for _, s in pending)), strict=True))
-    rejected = [
-        _send(state, sid, s["title"], s["instructions"], s["order"], r.critique)
-        for (sid, s), r in reviews
-        if not r.approved
-    ]
+    settled = {sid: {**s, "approved": True, "concern": ""} for (sid, s), r in reviews if r.approved}
+    disputed = [(sid, s, r.critique) for (sid, s), r in reviews if not r.approved]
+    if final:
+        settled |= {sid: {**s, "approved": True, "concern": critique} for sid, s, critique in disputed}
+        disputed = []
     return Command(
-        goto=rejected or "report_assembler",
+        goto=[_send(state, sid, s, brief, critique) for sid, s, critique in disputed] or "report_assembler",
         update={
-            "report_sections": {sid: {**s, "approved": True} for (sid, s), r in reviews if r.approved},
-            "supervisor_retry_count": retry + 1 if rejected else retry,
+            "report_sections": settled,
+            "supervisor_retry_count": rewrites + 1 if disputed else rewrites,
         },
     )
 
@@ -150,8 +178,9 @@ def assemble(title: str, sections: list[dict], sources: list[str]) -> str:
 def _clean(title: str, content: str, source_count: int) -> str:
     """Drop a repeated section title and any citation that points at no source."""
     first, _, rest = content.strip().partition("\n")
-    if first.startswith("#") and first.lstrip("# ").strip().lower() == title.strip().lower():
+    if first[:1] in "#*" and first.strip("#* ").lower() == title.strip().lower():
         content = rest.strip()
+    content = re.sub(r"【(\d{1,3})[^】]*】", r"[\1]", content)  # how gpt-oss sometimes cites
     return re.sub(
         r" ?\[(\d{1,3})\](?!\()", lambda m: m[0] if 1 <= int(m[1]) <= source_count else "", content
     ).strip()

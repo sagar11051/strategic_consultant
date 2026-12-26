@@ -68,6 +68,7 @@ async def context_loader(state: AgentState, config: RunnableConfig, store: BaseS
         "discoveries": {},
         "sources": [],
         "report_title": "",
+        "report_brief": {},
         "report_sections": {RESET: True},
         "report_draft": "",
         "final_report": "",

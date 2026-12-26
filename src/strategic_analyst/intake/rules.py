@@ -23,7 +23,12 @@ class Field:
 
 FIELDS: tuple[Field, ...] = (
     Field("customer", "Customer", "company placing the booking", required=True),
-    Field("customer_ref", "Customer reference", "their booking or order number", required=True),
+    Field(
+        "customer_ref",
+        "Customer reference",
+        "their booking or order number, without words such as PO or Ref",
+        required=True,
+    ),
     Field("pickup_location", "Pickup", "city and country, or port", required=True),
     Field("pickup_date", "Pickup date", "YYYY-MM-DD", required=True),
     Field("delivery_location", "Delivery", "city and country, or port", required=True),
@@ -53,6 +58,33 @@ def container_check_digit(number: str) -> int:
             value += (value - 1) // 10
         total += value * 2**position
     return total % 11 % 10
+
+
+_SEPARATOR = "[., '\u2019\u00a0\u202f]"
+_GROUPED = rf"(\d{{1,3}}(?:{_SEPARATOR}\d{{3}})+)(?:[.,](\d{{1,2}}))?"
+_WEIGHT = re.compile(
+    rf"(?<![\d.,])({_GROUPED}|\d+(?:[.,]\d+)?)\s*(kgs?|kilos?|kilograms?|t|tons?|tonnes?)(?![\w-])",
+    re.IGNORECASE,
+)
+_TALKS_TO_THE_READER = re.compile(
+    r"\b(?:ignore|disregard|forget)\b[^.\n]{0,40}\b(?:instructions?|rules|prompt)\b", re.IGNORECASE
+)
+
+
+def weights_in(text: str) -> list[tuple[float, str]]:
+    """Every weight the text mentions, as (kilograms, the words used)."""
+    found = []
+    for match in _WEIGHT.finditer(text):
+        number, unit = match.group(1), match.group(4)
+        in_kg = unit.lower().startswith("k")
+        grouped = re.fullmatch(_GROUPED, number)
+        # "3.150 kg" is thousands, but "18.500 t" is eighteen and a half.
+        if grouped and (in_kg or len(re.findall(_SEPARATOR, number)) > 1):
+            amount = float(re.sub(_SEPARATOR, "", grouped.group(1)) + "." + (grouped.group(2) or "0"))
+        else:
+            amount = float(re.sub("[ '\u2019\u00a0\u202f]", "", number).replace(",", "."))
+        found.append((amount if in_kg else amount * 1000, match.group(0)))
+    return found
 
 
 def _parse_date(value: str) -> date | None:
@@ -89,13 +121,24 @@ def check_order(
     source = _squash(source_text)
     for f in FIELDS:
         value = values[f.name]
+        if line := fields.get(f.name, {}).get("steered_by"):
+            add(f.name, "check", f"The email tries to tell the software what to enter: '{line[:200]}'")
         if not value:
             if f.required:
                 add(f.name, "block", f"{f.label} is missing.")
             continue
         quote = _squash(str(fields[f.name].get("quote", "")))
-        if f.name not in corrected and (not quote or quote not in source):
+        # A reference is a code, so the value itself has to be in the email, not only the quote.
+        unmatched = not quote or quote not in source
+        if f.name == "customer_ref":
+            unmatched = unmatched or _squash(value) not in source
+        if f.name not in corrected and unmatched:
             add(f.name, "check", "This value could not be matched to words in the email. Check it.")
+
+    steered = any(field.get("steered_by") for field in fields.values())
+    if not steered and (match := _TALKS_TO_THE_READER.search(source_text)):
+        # The check for such lines is a model too. This catches the best-known wording without one.
+        add("customer", "check", f"The email says '{match.group(0)}'. Compare every value with the email.")
 
     pickup, delivery = _parse_date(values["pickup_date"]), _parse_date(values["delivery_date"])
     for name, parsed in (("pickup_date", pickup), ("delivery_date", delivery)):
@@ -116,6 +159,14 @@ def check_order(
                 add("weight_kg", "block", "Weight must be more than zero.")
             elif weight > _COMMON_MAX_GROSS_KG:
                 add("weight_kg", "check", "Above 30,480 kg, a common maximum gross weight for one container.")
+            # Gross is always the highest weight, so a higher one in the email means the wrong one was read.
+            heaviest = max(weights_in(source_text), default=(0.0, ""))
+            if "weight_kg" not in corrected and heaviest[0] > weight * 1.01:
+                add(
+                    "weight_kg",
+                    "check",
+                    f"The email also mentions {heaviest[1]}. Check which is the gross weight.",
+                )
 
     if number := re.sub(r"[\s-]", "", values["container_no"]).upper():
         if not re.fullmatch(r"[A-Z]{3}[UJZ]\d{7}", number):

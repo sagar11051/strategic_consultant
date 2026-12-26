@@ -200,7 +200,7 @@ export function RunPage() {
                   <li key={e.id} className={e.kind}>
                     <time dateTime={e.created_at}>{formatTime(e.created_at)}</time>
                     <p>{e.title}</p>
-                    {e.detail && <p className="meta">{e.detail}</p>}
+                    {e.detail && <p className="meta lines">{e.detail}</p>}
                   </li>
                 ))}
               </ol>
@@ -263,6 +263,7 @@ function PlanGate({ gate, send, busy }: { gate: Extract<Gate, { kind: "plan" }>;
     <>
       <h2>{gate.outline.title}</h2>
       <p>{gate.outline.objective}</p>
+      <p className="meta">{gate.outline.background}</p>
       <h3>Questions to answer</h3>
       <ol className="tasks">
         {tasks.map((t, i) => (
@@ -363,6 +364,7 @@ function FindingsGate({ gate, send, busy, suggest }: { gate: Extract<Gate, { kin
 function ReportGate({ gate, send, busy }: { gate: Extract<Gate, { kind: "report" }>; send: Send; busy: boolean }) {
   const sections = Object.entries(gate.report_sections).sort(([, a], [, b]) => a.order - b.order);
   const original = Object.fromEntries(sections.map(([id, s]) => [id, s.content]));
+  const disputed = sections.filter(([, s]) => s.concern);
   const [drafts, setDrafts] = useState<Record<string, string> | null>(null);
   const changed = drafts ? Object.entries(drafts).filter(([id, text]) => text !== original[id] && text.trim()) : [];
   return (
@@ -387,6 +389,18 @@ function ReportGate({ gate, send, busy }: { gate: Extract<Gate, { kind: "report"
         </>
       ) : (
         <>
+          {disputed.length > 0 && (
+            <div className="notice">
+              <strong>Check before you approve.</strong> The reviewer could not match these to the findings:
+              <ul>
+                {disputed.map(([id, s]) => (
+                  <li key={id}>
+                    {s.title}: {s.concern}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <ReportBody blocks={gate.blocks} />
           <div className="actions">
             <Button variant="main" busy={busy} onClick={() => send({ type: "accept" })}>

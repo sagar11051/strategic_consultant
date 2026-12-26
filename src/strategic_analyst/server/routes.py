@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, TypeVar
 
 import httpx
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -26,10 +26,11 @@ from strategic_analyst.llm import MODELS, ModelNotConnected, get_llm
 from strategic_analyst.memory import NAMESPACE_TYPES
 from strategic_analyst.prompts import COMMITMENT_EXTRACTION_PROMPT, EMAIL_DRAFT_PROMPT
 from strategic_analyst.reports.blocks import split_report
-from strategic_analyst.reports.pdf import render_pdf
-from strategic_analyst.schemas import DataSource, EmailDraft, ExtractedCommitments
+from strategic_analyst.reports.pdf import attachment, render_pdf
+from strategic_analyst.schemas import EmailDraft, ExtractedCommitments
 from strategic_analyst.server import auth
 from strategic_analyst.server.auth import CurrentUser
+from strategic_analyst.server.gates import Answer, show_gate
 from strategic_analyst.server.runs import RunService
 from strategic_analyst.settings import get_settings
 from strategic_analyst.tools.base import available_sources
@@ -577,26 +578,6 @@ class RunIn(BaseModel):
     client_id: str | None = None
 
 
-class TaskEdit(BaseModel):
-    task_id: str = ""
-    question: Name
-    data_sources: list[DataSource]
-    priority: Literal["high", "medium", "low"] = "medium"
-
-
-class SectionEdit(BaseModel):
-    content: Required
-
-
-class Answer(BaseModel):
-    """A person's reply at a gate."""
-
-    type: Literal["accept", "respond", "edit", "ignore"]
-    text: Text = ""
-    tasks: list[TaskEdit] | None = Field(default=None, min_length=1, max_length=10)
-    sections: dict[str, SectionEdit] | None = None
-
-
 @router.get("/runs")
 async def list_runs(user: CurrentUser) -> dict:
     async with session() as s:
@@ -631,11 +612,7 @@ async def read_run(run_id: str, user: CurrentUser) -> dict:
     async with session() as s:
         run = await owned(s, Run, run_id, user)
         events = await s.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.id))
-        data = {**dump(run, "client"), "events": [dump(e) for e in events]}
-    if run.gate and run.gate["kind"] == "report":
-        data["gate"] = {**run.gate, "blocks": split_report(run.gate["draft"])[1]}
-        del data["gate"]["draft"]
-    return data
+        return {**dump(run, "client"), "gate": show_gate(run.gate), "events": [dump(e) for e in events]}
 
 
 @router.post("/runs/{run_id}/answer", status_code=202)
@@ -644,28 +621,11 @@ async def answer_run(run_id: str, body: Answer, user: CurrentUser, request: Requ
         run = await owned(s, Run, run_id, user)
     if run.status != "awaiting_review" or not run.gate:
         raise HTTPException(409, "This run is not waiting for an answer.")
-    kind = run.gate["kind"]
-    what = {"plan": "the plan", "discoveries": "the findings", "report": "the report"}[kind]
-
-    args: Any = body.text
-    if body.type == "accept":
-        note = f"{user.name} approved {what}"
-    elif body.type == "ignore":
-        note = f"{user.name} ended the run"
-    elif body.type == "respond":
-        if not body.text:
-            raise HTTPException(422, "Write what should change.")
-        note = f"{user.name} asked for changes to {what}: {body.text}"
-    elif kind == "plan" and body.tasks:
-        args = {"args": {"research_tasks": [t.model_dump() for t in body.tasks]}}
-        note = f"{user.name} edited the questions"
-    elif kind == "report" and body.sections:
-        args = {"args": {"report_sections": {k: v.model_dump() for k, v in body.sections.items()}}}
-        note = f"{user.name} edited the report"
-    else:
-        raise HTTPException(422, "There is nothing to change in that answer.")
-
-    if not await runs_service(request).answer(run_id, {"type": body.type, "args": args}, note[:300]):
+    try:
+        response, note = body.resume(run.gate["kind"], user.name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if not await runs_service(request).answer(run_id, response, note):
         raise HTTPException(409, "Someone else has already answered.")
 
 
@@ -700,11 +660,6 @@ async def read_report(report_id: str, user: CurrentUser) -> dict:
     return {**dump(report, "client", without=("content",)), "blocks": split_report(report.content)[1]}
 
 
-def _filename(title: str, suffix: str) -> dict[str, str]:
-    stem = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or "report"
-    return {"Content-Disposition": f'attachment; filename="{stem}.{suffix}"'}
-
-
 @router.get("/reports/{report_id}/pdf")
 async def download_pdf(report_id: str, user: CurrentUser) -> Response:
     async with session() as s:
@@ -717,17 +672,17 @@ async def download_pdf(report_id: str, user: CurrentUser) -> Response:
         client=report.client.name if report.client else "",
         company=user.workspace.name,
         author=report.author,
-        created=report.created_at.date(),
+        created=report.created_at.astimezone().date(),
         notice=demo.NOTICE if get_settings().demo else "",
     )
-    return Response(pdf, media_type="application/pdf", headers=_filename(report.title, "pdf"))
+    return Response(pdf, media_type="application/pdf", headers=attachment(report.title, "pdf"))
 
 
 @router.get("/reports/{report_id}/markdown")
 async def download_markdown(report_id: str, user: CurrentUser) -> Response:
     async with session() as s:
         report = await owned(s, Report, report_id, user)
-    return Response(report.content, media_type="text/markdown", headers=_filename(report.title, "md"))
+    return Response(report.content, media_type="text/markdown", headers=attachment(report.title, "md"))
 
 
 # ── Email drafts ──────────────────────────────────────────────────────────────
@@ -838,7 +793,7 @@ async def download_draft(draft_id: str, user: CurrentUser) -> Response:
     if draft.status == "draft":
         raise HTTPException(409, "Approve the draft first.")
     data = mail.as_eml(_message(draft, get_settings().smtp_from))
-    return Response(data, media_type="message/rfc822", headers=_filename(draft.subject, "eml"))
+    return Response(data, media_type="message/rfc822", headers=attachment(draft.subject, "eml"))
 
 
 @router.post("/drafts/{draft_id}/send")
@@ -1075,7 +1030,7 @@ async def export_orders(user: CurrentUser) -> Response:
         values = [o.fields.get(n, {}).get("value", "") for n in FIELD_NAMES]
         # Text from an outside email must not run as a formula when someone opens this in Excel.
         writer.writerow([o.id, o.decided_by, *(f"'{v}" if v[:1] in "=+-@\t" and v else v for v in values)])
-    return Response(out.getvalue(), media_type="text/csv", headers=_filename("accepted-orders", "csv"))
+    return Response(out.getvalue(), media_type="text/csv", headers=attachment("accepted-orders", "csv"))
 
 
 # ── Context (memory) and connections ──────────────────────────────────────────

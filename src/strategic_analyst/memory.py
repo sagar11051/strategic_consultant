@@ -1,10 +1,13 @@
 """
 Long-term memory: four text profiles per user, held in a LangGraph `BaseStore`.
 
-  user_profile      name, role, communication style, current projects
-  company_profile   company, industry, vocabulary
-  user_preferences  report format, depth, frameworks, citation style
-  episodic_memory   dated notes from past sessions
+  user_profile      semantic    name, role, communication style, current projects
+  company_profile   semantic    company, industry, vocabulary
+  user_preferences  procedural  report format, depth, frameworks, citation style
+  episodic_memory   episodic    dated notes from past sessions
+
+Short-term memory is the conversation and working state of one session. LangGraph's checkpointer keeps
+it, so it is not handled here.
 
 Everything here is async: `AsyncPostgresStore` refuses synchronous calls from the event loop.
 """
@@ -17,6 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
+from langgraph.config import get_stream_writer
 from langgraph.store.base import BaseStore
 
 from strategic_analyst.llm import get_llm
@@ -25,6 +29,7 @@ from strategic_analyst.prompts import (
     DEFAULT_EPISODIC_MEMORY,
     DEFAULT_USER_PREFERENCES,
     DEFAULT_USER_PROFILE,
+    MEMORY_SCOPES,
     MEMORY_UPDATE_SYSTEM_PROMPT,
 )
 from strategic_analyst.schemas import MemoryUpdate
@@ -98,6 +103,15 @@ async def write_memory(store: BaseStore, user_id: str, namespace_type: str, cont
     await store.aput(namespace, key, {"content": content})
 
 
+def _announce(change: dict) -> None:
+    """Tell whoever is streaming the run (the studio). Outside a run there is nobody to tell."""
+    try:
+        writer = get_stream_writer()
+    except RuntimeError:
+        return
+    writer({"memory_update": change})
+
+
 async def update_memory(
     store: BaseStore,
     user_id: str,
@@ -105,7 +119,7 @@ async def update_memory(
     new_information: str,
     update_reason: str,
 ) -> str:
-    """Have the utility model fold new information into a namespace, keeping what is already there."""
+    """Have the model fold new information into a namespace, keeping what is already there."""
     namespace, _, _ = locate(user_id, namespace_type)
     async with _locks[namespace]:
         current = await get_memory(store, user_id, namespace_type)
@@ -115,16 +129,24 @@ async def update_memory(
                 {
                     "role": "system",
                     "content": MEMORY_UPDATE_SYSTEM_PROMPT.format(
-                        current_profile=current, namespace=namespace_type, update_reason=update_reason
+                        current_profile=current,
+                        namespace=namespace_type,
+                        scope=MEMORY_SCOPES[namespace_type],
+                        update_reason=update_reason,
                     ),
                 },
                 {"role": "user", "content": new_information},
             ]
         )
-        updated = result.updated_content.strip()
+        # The model sometimes repeats the profile's name as a heading.
+        updated = result.updated_content.strip().removeprefix(f"{namespace_type}:").strip()
         if not updated:  # an empty reply must never wipe a profile
             return current
-        await write_memory(store, user_id, namespace_type, updated)
+        if updated != current:
+            await write_memory(store, user_id, namespace_type, updated)
+            _announce(
+                {"namespace": namespace_type, "before": current, "after": updated, "reason": update_reason}
+            )
         return updated
 
 

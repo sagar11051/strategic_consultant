@@ -38,7 +38,7 @@ class LoopResult:
                 if call["name"] != "Done":
                     parts.append(f"[Tool call]: {call['name']} {call['args']}")
         if self.done_summary:
-            parts.append(f"[Final summary]: {self.done_summary}")
+            parts.append(f"[Analyst's answer]: {self.done_summary}")
         return "\n".join(parts) or "No research was conducted."
 
 

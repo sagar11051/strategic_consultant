@@ -1,9 +1,9 @@
 """
 Saves an approved report.
 
-  1. Extract metadata (title, tags, summary) with the utility model.
+  1. Extract metadata (title, tags, summary).
   2. If Supabase is connected: store the report and embed its chunks, so later research can find it.
-  3. Add the session to episodic memory.
+  3. Keep the answer in `session_notes`, for a follow-up question in the same session.
 
 The workspace keeps its own copy from the finished run, so a Supabase failure never loses a report.
 """
@@ -13,14 +13,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.store.base import BaseStore
 
 from strategic_analyst.configuration import resolve_user_id
 from strategic_analyst.llm import get_llm
-from strategic_analyst.memory import remember
 from strategic_analyst.prompts import REPORT_METADATA_SYSTEM_PROMPT
 from strategic_analyst.schemas import AgentState, ReportMetadata
 from strategic_analyst.settings import get_settings
@@ -30,7 +27,7 @@ logger = logging.getLogger(__name__)
 _CHUNK_WORDS = 500
 
 
-async def save_report_node(state: AgentState, config: RunnableConfig, store: BaseStore) -> dict:
+async def save_report_node(state: AgentState, config: RunnableConfig) -> dict:
     report = state["final_report"]
     user_id = resolve_user_id(state, config)
 
@@ -56,18 +53,13 @@ async def save_report_node(state: AgentState, config: RunnableConfig, store: Bas
         except Exception:
             logger.exception("Report %s could not be saved to Supabase", report_id)
 
-    today = datetime.now(UTC).date().isoformat()
-    await remember(
-        store,
-        user_id,
-        "episodic_memory",
-        f"On {today}, completed a research session. Report: '{title}'. {metadata.executive_summary}",
-        f"Session completed on {today}. Add it to episodic memory.",
-    )
+    note = f"Earlier in this session: {state['query']}\nAnswer: {metadata.executive_summary}"
     return {
         "report_metadata": saved,
-        "current_phase": "end",
-        "messages": [{"role": "assistant", "content": f"Report saved: **{title}**"}],
+        "session_notes": "\n\n".join(filter(None, [state.get("session_notes"), note])),
+        "messages": [
+            {"role": "assistant", "content": f"Report saved: **{title}**\n\n{metadata.executive_summary}"}
+        ],
     }
 
 

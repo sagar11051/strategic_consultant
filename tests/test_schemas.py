@@ -38,7 +38,6 @@ def test_research_task_defaults():
         data_sources=["web"],
     )
     assert task.priority == "medium"
-    assert task.dependencies == []
 
 
 def test_research_finding_model():

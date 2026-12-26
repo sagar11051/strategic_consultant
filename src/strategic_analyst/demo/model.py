@@ -92,7 +92,7 @@ class DemoChatModel:
     def _ResearchFinding(self, system: str, last: str) -> dict:
         task_id = re.search(r"exactly: (\S+)", system)[1]
         for finding in (content.WEAK_FINDING, *content.FINDINGS.values()):
-            if f"[Final summary]: {finding['answer']}" in last:
+            if f"[Analyst's answer]: {finding['answer']}" in last:
                 return {"task_id": task_id, **finding}
         return {"task_id": task_id, **content.WEAK_FINDING}
 
@@ -114,8 +114,11 @@ class DemoChatModel:
         return content.METADATA
 
     def _MemoryUpdate(self, system: str, last: str) -> dict:
-        current = re.search(r"CURRENT MEMORY PROFILE \([^)]*\):\n(.*?)\n\nUPDATE REASON", system, re.S)[1]
-        line = f"- {' '.join(last.split())[:240]}"
+        found = re.search(r"CURRENT MEMORY PROFILE \(([^)]*)\):\n(.*?)\n\nUPDATE REASON", system, re.S)
+        profile, current = found[1], found[2]
+        if profile == "company_profile" or last.startswith("User approved a report"):
+            return {"chain_of_thought": "Nothing new to keep.", "updated_content": current}
+        line = content.LEARNED_PROJECT if profile == "user_profile" else f"- {' '.join(last.split())[:240]}"
         updated = current if line in current else f"{current}\n{line}"
         return {"chain_of_thought": "Appended the new note.", "updated_content": updated}
 

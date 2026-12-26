@@ -78,7 +78,7 @@ def available_sources(workspace_id: str = "") -> list[str]:
 def describe_sources(workspace_id: str = "") -> str:
     names = ", ".join(SOURCE_TOOLS["apps"])
     lines = [f"- {SOURCE_DESCRIPTIONS[s].format(names=names)}" for s in available_sources(workspace_id)]
-    return "\n".join(lines) or "- none connected: plan tasks that reason from the context given"
+    return "\n".join(lines) or "- none connected: agents can only read the text above"
 
 
 def tools_for_sources(data_sources: Iterable[str]) -> list[BaseTool]:

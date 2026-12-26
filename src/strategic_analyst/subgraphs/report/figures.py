@@ -34,10 +34,15 @@ def calculate(expression: str) -> float:
         raise ValueError(f"Cannot work out: {expression}") from exc
 
 
-def _plain(expression: str) -> str:
-    """'cost = 24 cbm × 118 EUR/cbm' → '24  * 118 ': models add names and units even when asked not to."""
+def _plain(expression: str, results: dict[str, float]) -> str:
+    """'cost = 24 cbm × F1 EUR/cbm' → '24  * 118 ': names become their results, and stray units go."""
+    for name in sorted(results, key=len, reverse=True):
+        value = repr(round(results[name], 4)).removesuffix(".0")
+        expression = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", value, expression, flags=re.IGNORECASE)
     sides = expression.split("=")
     expression = next((side for side in sides if re.search(r"\d.*[-+*/×÷−]", side)), sides[-1])
+    if re.search(r"[^\W\d]\d", expression):
+        raise ValueError(f"Unknown name in: {expression}")  # not 'F7 * 62' read as 7 * 62
     expression = re.sub(r"(?<=\d)[\s,](?=\d{3}(?!\d))", "", expression)  # thousands
     expression = re.sub(r"[^\W\d_]+(?:/[^\W\d_]+)?|[€$£%]", "", expression)  # units
     return expression.replace("×", "*").replace("÷", "/").replace("−", "-")
@@ -45,7 +50,7 @@ def _plain(expression: str) -> str:
 
 def numbers_in(text: str) -> set[float]:
     text = re.sub(r"\[\d+\]", " ", text)  # citations
-    text = re.sub(r"(?<=\d)[\u00a0\u202f](?=\d{3}(?!\d))", "", text)  # 2 450
+    text = re.sub(r"(?<![\d.,])(\d{1,3})\s(?=\d{3}(?!\d))", r"\1", text)  # 2 450
     return {float(n.replace(",", "")) for n in _NUMBER.findall(text)}
 
 
@@ -56,19 +61,47 @@ def show(number: float) -> str:
 
 def work_out(figures: list[WorkedFigure], evidence: str) -> str:
     """One line per figure that can be trusted: label, sum, and result. The rest are left out."""
-    known = numbers_in(evidence) | {100.0}
-    lines = []
-    for figure in figures:
-        expression = " ".join(_plain(figure.expression).split())
+    return "\n".join(line for _, line, _ in _worked(figures, evidence))
+
+
+def fill_in(text: str, figures: list[WorkedFigure], evidence: str) -> str:
+    """Names such as F2 replaced by their results. Writers do not know the names, and once printed them."""
+    shown = {name: result for name, _, result in _worked(figures, evidence)}
+    for i, figure in enumerate(figures, 1):
+        name = _name(figure, i)
+        result = shown.get(name, figure.label)
+        text = re.sub(rf"\b{name}\b(?:\s*{re.escape(figure.unit)}(?!\w))?", lambda _, r=result: r, text)
+    return text
+
+
+def _name(figure: WorkedFigure, position: int) -> str:
+    return figure.name if re.fullmatch(r"F\d+", figure.name) else f"F{position}"
+
+
+def _worked(figures: list[WorkedFigure], evidence: str) -> list[tuple[str, str, str]]:
+    """(name, the line for writers, the result with its unit) for each figure that can be trusted."""
+    known = numbers_in(evidence) | {1.0, 100.0}
+    # A 12% margin is worked out with 0.12 or 0.88.
+    for percent in re.findall(r"(\d+(?:\.\d+)?)\s?%", evidence):
+        share = float(percent) / 100
+        known |= {round(n, 4) for n in (share, 1 - share, 1 + share)}
+    results: dict[str, float] = {}
+    worked = []
+    for i, figure in enumerate(figures, 1):
         try:
+            expression = " ".join(_plain(figure.expression, results).split())
             result = calculate(expression)
         except ValueError:
             continue
+        if figure.unit.startswith("%") and "/" in expression and 100.0 not in numbers_in(expression):
+            expression, result = f"({expression}) * 100", result * 100  # 493 / 1682 is 29.3%, not 0.3%
         if not numbers_in(expression) <= known:
             continue
-        known |= {round(result, digits) for digits in (0, 1, 2)}
-        lines.append(f"- {figure.label}: {expression} = {show(result)} {figure.unit}".rstrip())
-    return "\n".join(lines)
+        known |= {round(result, digits) for digits in (0, 1, 2, 4)}
+        name, shown = _name(figure, i), f"{show(result)} {figure.unit}".rstrip()
+        results |= {name: result, figure.name or figure.label: result}
+        worked.append((name, f"- {figure.label}: {expression} = {shown}", shown))
+    return worked
 
 
 def unsupported(text: str, evidence: str) -> list[str]:

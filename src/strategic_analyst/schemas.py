@@ -55,6 +55,7 @@ class AgentState(MessagesState):
     # ── Current Request ────────────────────────────────────────────────────────
     query: str  # user's current request
     client_brief: str  # CRM record, contacts, commitments, recent notes
+    session_notes: str  # answers to earlier questions in this session
 
     # ── Context Retrieval ──────────────────────────────────────────────────────
     retrieved_context: list[dict]  # RAG chunks: [{content, metadata, score}]
@@ -149,14 +150,14 @@ class ResearchTask(BaseModel):
     """A single research sub-task within the overall plan."""
 
     task_id: str = Field(description="Unique identifier, e.g. 'task_1'")
-    question: str = Field(description="The specific question this task must answer")
+    question: str = Field(
+        description="One specific question that stands on its own. The person answering it sees no other task "
+        "and no other answer, so it never says 'the selected client' or 'based on task 1'."
+    )
     data_sources: list[DataSource] = Field(
         description="Which sources this task may use. The agent gets no tools for the others."
     )
     priority: Literal["high", "medium", "low"] = Field(default="medium")
-    dependencies: list[str] = Field(
-        default_factory=list, description="task_ids that must complete before this task"
-    )
 
 
 class ResearchPlan(BaseModel):
@@ -165,7 +166,14 @@ class ResearchPlan(BaseModel):
     title: str = Field(description="Short title for this research engagement")
     objective: str = Field(description="What we are trying to discover or answer")
     background: str = Field(description="Context and why this research matters")
-    tasks: list[ResearchTask] = Field(description="Ordered list of research tasks")
+    question_limit: int = Field(
+        default=5,
+        description="How many questions this plan may have: the number in the user's preferences or latest "
+        "feedback if there is one, otherwise 5",
+    )
+    tasks: list[ResearchTask] = Field(
+        description="No more than question_limit, most important first. All are researched at the same time"
+    )
     expected_deliverable: str = Field(description="What the final report should contain")
     frameworks: list[str] = Field(
         default_factory=list, description="Strategic frameworks to apply (SWOT, Porter's 5, etc.)"
@@ -251,9 +259,10 @@ class ReportSection(BaseModel):
 class WorkedFigure(BaseModel):
     """A calculation for the report. Code works out the result (subgraphs/report/figures.py)."""
 
+    name: str = Field(default="", description="F1, F2, and so on, in order")
     label: str = Field(description="What it is, such as 'Weekly cost of the container'")
     expression: str = Field(
-        description="Plain numbers with + - * / and brackets, no units or names: '24 * 118'"
+        description="Numbers, or names of earlier figures, with + - * / and brackets, no units: '24 * 118', 'F1 - 260'"
     )
     unit: str = Field(description="Unit of the result, such as EUR, cbm, or %")
 
@@ -297,7 +306,7 @@ class ExtractedField(BaseModel):
     value: str = Field(description="The same information in the requested form, or empty")
 
 
-# One required entry per field. Given an open list instead, the small model sometimes returned none.
+# One required entry per field. Given an open list instead, a small model sometimes returned none.
 ExtractedOrder: type[BaseModel] = create_model(
     "ExtractedOrder",
     **{f.name: (ExtractedField, Field(description=f"{f.label}: {f.hint}")) for f in FIELDS},

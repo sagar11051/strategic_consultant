@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -11,6 +12,12 @@ import typst
 from strategic_analyst.reports.blocks import split_report
 
 _HERE = Path(__file__).parent
+
+
+def attachment(title: str, suffix: str) -> dict[str, str]:
+    """Headers that download a report under a safe version of its title."""
+    stem = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80] or "report"
+    return {"Content-Disposition": f'attachment; filename="{stem}.{suffix}"'}
 
 
 def render_pdf(

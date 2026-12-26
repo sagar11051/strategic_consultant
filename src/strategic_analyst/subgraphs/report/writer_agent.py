@@ -19,9 +19,10 @@ async def writer_agent(state: dict, config: RunnableConfig, store: BaseStore) ->
     system = REPORT_WRITER_SYSTEM_PROMPT.format(
         section_title=title,
         section_instructions=state["section_instructions"],
-        user_profile=state["user_profile"],
+        reader=state["reader"],
         user_preferences=state["user_preferences"],
         other_sections="; ".join(t for t in brief["titles"] if t != title) or "none",
+        question=brief["question"],
         answer=brief["answer"],
         figures=brief["figures"],
         sources=sources or "None. Do not cite anything.",

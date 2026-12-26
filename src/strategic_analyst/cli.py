@@ -1,4 +1,4 @@
-"""Command line: `strategic-consultant demo | serve | create-user | doctor`."""
+"""Command line: `strategic-consultant demo | serve | studio | create-user | doctor`."""
 
 from __future__ import annotations
 
@@ -9,13 +9,18 @@ import logging
 import os
 import sys
 import tempfile
+from pathlib import Path
+
+
+def _log() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _serve(host: str, port: int) -> None:
     import uvicorn
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    _log()
     # One worker: runs are tasks inside the server process.
     uvicorn.run(
         "strategic_analyst.server.app:create_app", factory=True, host=host, port=port, log_level="info"
@@ -28,6 +33,23 @@ def _demo(host: str, port: int) -> None:
         os.environ["WORKSPACE_DB_URL"] = f"sqlite+aiosqlite:///{folder}/demo.db"
         print(f"\n  Demo workspace: http://{host}:{port}\n  Invented data, scripted model, no keys needed.\n")
         _serve(host, port)
+
+
+def _studio(port: int, demo: bool) -> None:
+    import uvicorn
+
+    from strategic_analyst.studio.app import create_app
+
+    _log()
+    with tempfile.TemporaryDirectory(prefix="strategic-studio-") as temporary:
+        folder = Path(".data/studio")
+        if demo:
+            os.environ["DEMO_MODE"] = "1"
+            folder = Path(temporary)
+        print(f"\n  Studio: http://127.0.0.1:{port}")
+        print("  Invented data, scripted model, no keys needed.\n" if demo else f"  Saved in {folder}\n")
+        # The page asks for news every second, so requests are not worth logging.
+        uvicorn.run(create_app(folder), host="127.0.0.1", port=port, log_level="info", access_log=False)
 
 
 async def _create_user(email: str, name: str, role: str, company: str, password: str) -> None:
@@ -102,6 +124,9 @@ def main() -> None:
         command = commands.add_parser(name, help=text)
         command.add_argument("--host", default="127.0.0.1")
         command.add_argument("--port", type=int, default=8000)
+    studio = commands.add_parser("studio", help="watch the research agents work, on this computer only")
+    studio.add_argument("--port", type=int, default=8100)
+    studio.add_argument("--demo", action="store_true", help="use invented data and no keys")
     user = commands.add_parser("create-user", help="add someone to a workspace")
     for field in ("email", "name", "company"):
         user.add_argument(f"--{field}", required=True)
@@ -113,6 +138,8 @@ def main() -> None:
         _demo(args.host, args.port)
     elif args.command == "serve":
         _serve(args.host, args.port)
+    elif args.command == "studio":
+        _studio(args.port, args.demo)
     elif args.command == "create-user":
         password = getpass.getpass("Password (12 characters or more): ")
         if len(password) < 12:

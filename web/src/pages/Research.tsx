@@ -25,7 +25,7 @@ const STATUS: Record<RunStatus, [tone: "wait" | "good" | "bad" | "neutral" | "li
   cancelled: ["neutral", "Ended"],
   failed: ["bad", "Stopped"],
 };
-const SOURCE_LABEL: Record<Source, string> = {
+export const SOURCE_LABEL: Record<Source, string> = {
   company_db: "Company documents",
   crm: "Client records",
   web: "Web",
@@ -212,9 +212,9 @@ export function RunPage() {
   );
 }
 
-type Answer = { type: "accept" | "respond" | "edit" | "ignore"; text?: string; tasks?: Task[]; sections?: Record<string, { content: string }> };
+export type Answer = { type: "accept" | "respond" | "edit" | "ignore"; text?: string; tasks?: Task[]; sections?: Record<string, { content: string }> };
 
-function GatePanel({ run, gate }: { run: Run; gate: Gate }) {
+export function GatePanel({ run, gate }: { run: { id: string }; gate: Gate }) {
   const answer = useAct((body: Answer) => api(`/runs/${run.id}/answer`, "POST", body));
   const [text, setText] = useState("");
   const send = (body: Answer) => answer.mutate(body);
@@ -270,7 +270,7 @@ function PlanGate({ gate, send, busy }: { gate: Extract<Gate, { kind: "plan" }>;
           <li key={i}>
             <textarea aria-label={`Question ${i + 1}`} rows={2} maxLength={300} value={t.question} onChange={(e) => update(i, { question: e.target.value })} />
             <fieldset>
-              <legend>May look in</legend>
+              <legend>{runs.data?.sources.length === 0 ? "Answered from your notes and memory" : "May look in"}</legend>
               {runs.data?.sources.map((s) => (
                 <label key={s}>
                   <input

@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 
 from strategic_analyst.memory import NAMESPACE_TYPES, get_memory, locate, write_memory
+from strategic_analyst.server.gates import gate_from
 from strategic_analyst.workspace.briefs import client_brief
 from strategic_analyst.workspace.db import session
 from strategic_analyst.workspace.models import (
@@ -35,11 +36,6 @@ from strategic_analyst.workspace.models import (
 logger = logging.getLogger(__name__)
 
 RESTARTED = "The server restarted during this run."
-_GATES = {
-    "Review Research Plan": "plan",
-    "Review Research Discoveries": "discoveries",
-    "Review Final Report": "report",
-}
 
 
 def describe_step(node: str, update_: dict[str, Any]) -> tuple[str, str] | None:
@@ -60,7 +56,10 @@ def describe_step(node: str, update_: dict[str, Any]) -> tuple[str, str] | None:
             outcome = update_["messages"][-1]["content"].removeprefix("Reviewed findings: ")
             return "Supervisor checked the answers", outcome
         case "discovery_synthesiser":
-            return "Summarised the findings", f"{len(update_['sources'])} sources"
+            return (
+                "Summarised the findings",
+                f"{(n := len(update_['sources']))} source{'s' if n != 1 else ''}",
+            )
         case "report_supervisor":
             return "Planned the report", update_["report_title"]
         case "writer_agent":
@@ -69,6 +68,8 @@ def describe_step(node: str, update_: dict[str, Any]) -> tuple[str, str] | None:
             return "Assembled the draft", ""
         case "save_report_node":
             return "Saved the report", ""
+        case "memory_writer":
+            return "Noted what to remember", ""
     return None
 
 
@@ -252,12 +253,7 @@ class RunService:
                 s.add(RunEvent(run_id=run_id, kind="step", title=step[0][:300], detail=step[1]))
 
     async def _pause(self, run: Run, request: dict, values: dict) -> None:
-        kind = _GATES[request["action_request"]["action"]]
-        gate: dict[str, Any] = {"kind": kind, **request["action_request"]["args"]}
-        if kind == "plan":
-            gate["outline"] = values["plan_outline"]
-        elif kind == "report":
-            gate |= {"title": values["report_title"], "draft": values["report_draft"]}
+        gate = gate_from(request, values)
         async with session() as s:
             await s.execute(update(Run).where(Run.id == run.id).values(status="awaiting_review", gate=gate))
 

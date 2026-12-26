@@ -16,7 +16,7 @@ from strategic_analyst.memory import get_memory, load_all_memory, locate, update
 from strategic_analyst.reports.blocks import parse, split_report
 from strategic_analyst.reports.pdf import render_pdf
 from strategic_analyst.schemas import WorkedFigure
-from strategic_analyst.subgraphs.report.figures import unsupported, work_out
+from strategic_analyst.subgraphs.report.figures import fill_in, unsupported, work_out
 from strategic_analyst.tools import base
 
 # ── Memory ───────────────────────────────────────────────────────────────────
@@ -43,6 +43,25 @@ async def test_an_empty_reply_never_wipes_a_profile(store, monkeypatch):
     await write_memory(store, "a", "user_profile", "Name: A")
     await update_memory(store, "a", "user_profile", "anything", "feedback")
     assert await get_memory(store, "a", "user_profile") == "Name: A"
+
+
+async def test_each_profile_is_told_what_belongs_in_it_and_keeps_no_heading(store, monkeypatch):
+    from strategic_analyst.demo.model import DemoChatModel
+
+    asked = {}
+
+    def reply(self, system, last):
+        name = system.split("CURRENT MEMORY PROFILE (")[1].split(")")[0]
+        asked[name] = system
+        return {"chain_of_thought": "", "updated_content": f"{name}:\n- Something new"}
+
+    monkeypatch.setattr(DemoChatModel, "_MemoryUpdate", reply)
+    for name in ("user_profile", "company_profile", "user_preferences", "episodic_memory"):
+        assert await update_memory(store, "a", name, "news", "why") == "- Something new"
+    assert (
+        "the user works for" in asked["company_profile"]
+        and "One entry per session" in asked["episodic_memory"]
+    )
 
 
 async def test_memory_written_by_the_first_version_is_still_read():
@@ -210,6 +229,44 @@ async def _review(store, monkeypatch, retry: int):
     return await supervisor_review(_review_state(retry), {"configurable": {}}, store)
 
 
+async def test_agents_see_what_the_other_tasks_ask(store):
+    from strategic_analyst.subgraphs.research.supervisor import research_supervisor
+
+    state = _review_state(retry=0)
+    first = state["research_tasks"][0]
+    second = {**first, "task_id": "task_2", "question": "What do the delays in T1 cost?"}
+    state |= {"research_tasks": [first, second], "research_findings": {}}
+    command = await research_supervisor(state, {"configurable": {}}, store)
+    assert [send.arg["other_tasks"] for send in command.goto] == [
+        "T2. What do the delays in T1 cost?",
+        "T1. How often were they late?",
+    ]
+
+
+def test_only_real_sources_are_kept_and_the_notes_have_one_name():
+    from strategic_analyst.schemas import ResearchFinding
+    from strategic_analyst.subgraphs.research.task_agent import _sources
+
+    listed = ["Notes from the user", "Final summary", "Your notes", "Rate card (p.1)", ""]
+    finding = ResearchFinding(
+        task_id="t", answer="a", evidence=[], sources=listed, confidence="high", gaps=""
+    )
+    assert _sources(finding) == ["Your notes", "Rate card (p.1)"]
+
+
+def test_model_text_has_plain_spaces_and_hyphens():
+    from strategic_analyst.llm import plain_text
+
+    figure = WorkedFigure(name="F1", label="Part\u2011load margin", expression="12\u00a0+\u202f1", unit="%")
+    assert plain_text(figure).model_dump() == {
+        "name": "F1",
+        "label": "Part-load margin",
+        "expression": "12 + 1",
+        "unit": "%",
+    }
+    assert plain_text([{"query": "up to\u202f33\u00a0pallets"}]) == [{"query": "up to 33 pallets"}]
+
+
 async def test_a_retry_keeps_the_question_that_was_approved(store, monkeypatch):
     command = await _review(store, monkeypatch, retry=0)
     (send,) = command.goto
@@ -277,7 +334,7 @@ async def test_the_loop_says_when_a_search_repeats_itself_but_not_when_it_fails(
 # ── Structured answers ───────────────────────────────────────────────────────
 
 
-async def test_a_reply_cut_off_in_endless_spaces_is_asked_for_again_on_one_line(monkeypatch):
+async def test_a_reply_cut_off_in_endless_spaces_is_asked_for_again(monkeypatch):
     """Seen with a live model: indented JSON that never stopped adding spaces."""
     from openai import AsyncOpenAI
 
@@ -309,7 +366,6 @@ async def test_a_reply_cut_off_in_endless_spaces_is_asked_for_again_on_one_line(
     )
     assert result.updated_content == "Name: A"
     assert len(asked) == 2
-    assert "single line" in asked[0]["messages"][0]["content"]
 
 
 # ── Figures in reports ───────────────────────────────────────────────────────
@@ -340,6 +396,49 @@ def test_sums_are_read_with_the_units_models_add():
     ]
 
 
+def test_figures_can_be_used_by_name_and_unknown_names_are_left_out():
+    figures = [
+        WorkedFigure(name="F1", label="Weekly cost", expression="24 * 118", unit="EUR"),
+        WorkedFigure(name="F2", label="Container", expression="2450 + 260", unit="EUR"),
+        WorkedFigure(name="F3", label="Difference", expression="F3 = F1 - F2", unit="EUR"),
+        WorkedFigure(name="F4", label="Share", expression="F3 / F1", unit="%"),
+        WorkedFigure(name="F5", label="Nonsense", expression="F9 * 118", unit="EUR"),
+    ]
+    assert work_out(figures, FOUND).splitlines()[2:] == [
+        "- Difference: 2832 - 2710 = 122 EUR",
+        "- Share: (122 / 2832) * 100 = 4.31 %",
+    ]
+
+
+def test_writers_get_results_and_never_the_names_of_figures():
+    figures = [
+        WorkedFigure(name="F1", label="Weekly cost", expression="24 * 118", unit="EUR"),
+        WorkedFigure(name="F2", label="Break-even", expression="7 * 95", unit="cbm"),
+        WorkedFigure(name="F10", label="Container", expression="2450 + 260", unit="EUR"),
+    ]
+    text = "Compare F1 with F10 EUR in a table, then state F2."
+    expected = "Compare 2,832 EUR with 2,710 EUR in a table, then state Break-even."
+    assert fill_in(text, figures, FOUND) == expected
+
+
+def test_a_margin_in_the_findings_can_be_used_as_a_fraction():
+    for expression in ("1480 / 0.88", "1480 / (1 - 0.12)"):
+        figure = WorkedFigure(name="F1", label="Revenue needed", expression=expression, unit="EUR")
+        assert work_out([figure], "A trip costs EUR 1,480. Target margin: 12 %.").endswith("= 1,682 EUR")
+        assert work_out([figure], "A trip costs EUR 1,480.") == ""
+
+
+def test_a_percentage_is_a_percentage():
+    margins = [
+        WorkedFigure(label="Margin", expression="493 / 1682", unit="%"),
+        WorkedFigure(label="Again", expression="493 / 1682 * 100", unit="%"),
+    ]
+    results = [
+        line.split(" = ")[-1] for line in work_out(margins, "Profit EUR 493 on EUR 1,682").splitlines()
+    ]
+    assert results == ["29.31 %", "29.31 %"]
+
+
 @pytest.mark.parametrize(
     "expression",
     ["24 * 95", "2450 *", "2450 / 0", "24 ** 118", "__import__('os')", "weekly_cost / 118", ""],
@@ -351,3 +450,34 @@ def test_a_sum_with_an_unknown_number_or_anything_but_arithmetic_is_left_out(exp
 def test_numbers_that_came_from_nowhere_are_listed_for_the_reviewer():
     text = "At 24 cbm the container saves EUR 122 [1], and 95.5% arrive on time. See 3 steps."
     assert unsupported(text, FOUND + " Saving: 122") == ["95.5"]
+
+
+def test_citations_by_name_are_numbered_and_unknown_ones_removed():
+    from strategic_analyst.subgraphs.report.supervisor import assemble
+
+    text = "24 cbm a week [Your notes]. EUR 118 【rate card】. Late [2]. Guess [7]. See [Your notes](x)."
+    report = assemble("T", [{"title": "Costs", "content": text}], ["Your notes", "Rate card"])
+    assert "24 cbm a week [1]. EUR 118 [2]. Late [2]. Guess. See [Your notes](x)." in report
+
+
+# ── Planning ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(2, 2), (0, 1), (9, 4)])
+async def test_a_plan_is_held_to_the_limit_the_user_set(store, monkeypatch, limit, expected):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from strategic_analyst.demo import content
+    from strategic_analyst.demo.model import DemoChatModel
+    from strategic_analyst.nodes.planner import planner_agent
+
+    monkeypatch.setattr(DemoChatModel, "_ResearchPlan", lambda *_: {**content.PLAN, "question_limit": limit})
+    state = {
+        "memory_context": await load_all_memory(store, "a"),
+        "retrieved_context": [],
+        "query": "Which client next?",
+        "messages": [HumanMessage("Which client next?"), AIMessage("Hello.")],
+    }
+    update = (await planner_agent(state, {}, store)).update
+    assert len(update["research_tasks"]) == expected
+    assert "question_limit" not in update["plan_outline"]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import date
 from typing import Literal
 
 from langchain_core.runnables import RunnableConfig
@@ -35,15 +35,28 @@ from strategic_analyst.schemas import (
 from strategic_analyst.tools.base import available_sources, describe_sources
 
 
-def _send(state: AgentState, task: dict, critique: str = "", retry: int = 0) -> Send:
-    context = [state.get("client_brief") or "", *(c["content"] for c in state["retrieved_context"][:3])]
+def _given(state: AgentState) -> str:
+    """What every researcher has before searching: the client record or notes, earlier work, and documents."""
+    documents = (c["content"] for c in state["retrieved_context"][:3])
+    given = [state.get("client_brief"), state.get("session_notes"), *documents]
+    return "\n\n".join(c for c in given if c)
+
+
+def _other_tasks(tasks: list[dict], task: dict) -> str:
+    return "\n".join(
+        f"T{i}. {t['question']}" for i, t in enumerate(tasks, 1) if t["task_id"] != task["task_id"]
+    )
+
+
+def _send(state: AgentState, tasks: list[dict], task: dict, critique: str = "", retry: int = 0) -> Send:
     return Send(
         "task_agent",
         {
             "task_id": task["task_id"],
             "question": task["question"],
             "data_sources": task["data_sources"],
-            "context": "\n\n".join(c for c in context if c),
+            "context": _given(state),
+            "other_tasks": _other_tasks(tasks, task),
             "retry_count": retry,
             "supervisor_critique": critique,
             "user_id": state["user_id"],
@@ -94,14 +107,13 @@ async def research_supervisor(state: AgentState, config: RunnableConfig, store: 
                     **task.model_dump(),
                     "task_id": f"task_{i}",
                     "data_sources": [s for s in task.data_sources if s in allowed],
-                    "dependencies": [],
                 }
             )
 
     findings = state["research_findings"]
     pending = [t for t in tasks if not findings.get(t["task_id"], {}).get("approved")]
     return Command(
-        goto=[_send(state, t) for t in pending] or "discovery_synthesiser",
+        goto=[_send(state, tasks, t) for t in pending] or "discovery_synthesiser",
         update={
             "research_tasks": tasks,
             "follow_up": "",
@@ -151,8 +163,10 @@ async def supervisor_review(
                 {"role": "system", "content": SUPERVISOR_REVIEW_PROMPT},
                 {
                     "role": "user",
-                    "content": f"Question: {task['question']}\n"
-                    f"Permitted sources: {', '.join(task['data_sources']) or 'only the context given'}\n\n"
+                    "content": f"What the researcher was given:\n{_given(state) or 'Nothing'}\n\n"
+                    f"Question: {task['question']}\n"
+                    f"Other tasks it may refer to:\n{_other_tasks(state['research_tasks'], task) or 'None'}\n\n"
+                    f"Permitted sources: {', '.join(task['data_sources']) or 'only what they were given'}\n\n"
                     f"Finding:\n{json.dumps(finding, indent=2, default=str)}",
                 },
             ]
@@ -161,7 +175,9 @@ async def supervisor_review(
     reviews = list(zip(pending, await asyncio.gather(*(review(t) for t in pending)), strict=True))
     approved = {t["task_id"]: {**findings[t["task_id"]], "approved": True} for t, r in reviews if r.approved}
     rejected = [
-        _send(state, t, r.critique, retry + 1)  # same question: it is the one a person approved
+        _send(
+            state, state["research_tasks"], t, r.critique, retry + 1
+        )  # same question: it is the one a person approved
         for t, r in reviews
         if not r.approved
     ]
@@ -213,7 +229,7 @@ async def discovery_synthesiser(state: AgentState, config: RunnableConfig, store
         )
     )
 
-    today = datetime.now(UTC).date().isoformat()
+    today = date.today().isoformat()
     bullets = "\n".join(f"- {d}" for d in discoveries.key_discoveries)
     await remember(
         store,

@@ -36,18 +36,19 @@ async def planner_agent(
         },
         *state["messages"],
     ]
-    if not any(m.type == "human" for m in state["messages"]):
+    # After feedback at a gate the last message is the person's. Otherwise this is a new question.
+    if not state["messages"] or state["messages"][-1].type != "human":
         messages.append({"role": "user", "content": f"Please create a research plan for: {state['query']}"})
 
     plan: ResearchPlan = await get_llm("primary").with_structured_output(ResearchPlan).ainvoke(messages)
 
     allowed = available_sources(workspace_id)
     tasks = []
-    for i, task in enumerate(plan.tasks, 1):
+    # The model names the limit the user set, and this holds it to that.
+    for i, task in enumerate(plan.tasks[: max(1, plan.question_limit)], 1):
         data = task.model_dump()
         data["task_id"] = f"task_{i}"  # the model may repeat ids, and findings are keyed by them
         data["data_sources"] = [s for s in task.data_sources if s in allowed]
-        data["dependencies"] = []
         tasks.append(data)
 
     plan_markdown = format_plan(plan, tasks)
@@ -55,7 +56,7 @@ async def planner_agent(
         goto="hitl_plan_gate",
         update={
             "research_plan": plan_markdown,
-            "plan_outline": plan.model_dump(exclude={"tasks"}),
+            "plan_outline": plan.model_dump(exclude={"tasks", "question_limit"}),
             "research_tasks": tasks,
             "research_findings": {RESET: True},
             "sources": [],

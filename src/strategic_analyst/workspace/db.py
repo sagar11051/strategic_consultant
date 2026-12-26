@@ -14,27 +14,31 @@ from strategic_analyst.workspace.models import SCHEMA, Base
 _sessions: async_sessionmaker[AsyncSession] | None = None
 
 
+def open_engine(url: str) -> AsyncEngine:
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite":
+        return create_async_engine(url, pool_pre_ping=True)
+
+    if parsed.database and parsed.database != ":memory:":
+        Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+    engine = create_async_engine(url, execution_options={"schema_translate_map": {SCHEMA: None}})
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _pragmas(connection, _record) -> None:
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.close()
+
+    return engine
+
+
 async def connect(url: str) -> AsyncEngine:
     """Open the database, create any missing tables, and make it the one `session()` uses."""
     global _sessions
-    parsed = make_url(url)
-
-    if parsed.get_backend_name() == "sqlite":
-        if parsed.database and parsed.database != ":memory:":
-            Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
-        engine = create_async_engine(url, execution_options={"schema_translate_map": {SCHEMA: None}})
-
-        @event.listens_for(engine.sync_engine, "connect")
-        def _pragmas(connection, _record) -> None:
-            cursor = connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.close()
-    else:
-        engine = create_async_engine(url, pool_pre_ping=True)
-
+    engine = open_engine(url)
     async with engine.begin() as conn:
-        if parsed.get_backend_name() != "sqlite":
+        if engine.dialect.name != "sqlite":
             await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
         await conn.run_sync(Base.metadata.create_all)
 

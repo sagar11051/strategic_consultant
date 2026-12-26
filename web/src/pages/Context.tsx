@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, formatDate, formatTime, useAct } from "../api";
 import { Button, Loaded, PageHead, Problem } from "../ui";
 
-type Namespace = "user_profile" | "company_profile" | "user_preferences" | "episodic_memory";
-type Version = { id: number; namespace: Namespace; content: string; reason: string; created_at: string };
-type ContextData = { current: Record<Namespace, string>; history: Version[] };
+export type Namespace = "user_profile" | "company_profile" | "user_preferences" | "episodic_memory";
+export type Version = { id: number; namespace: Namespace; content: string; reason: string; created_at: string };
+export type ContextData = { current: Record<Namespace, string>; history: Version[] };
 
-const PROFILES: [Namespace, string, string][] = [
+export const PROFILES: [Namespace, string, string][] = [
   ["user_profile", "You", "Who you are and what you are working on"],
   ["company_profile", "Your company", "What you do, and the words you use for it"],
   ["user_preferences", "How you like things", "Learned from your edits and feedback"],
@@ -23,7 +23,7 @@ export function Context() {
         {(d) => (
           <div className="profiles">
             {PROFILES.map(([ns, title, about]) => (
-              <Profile key={ns + d.current[ns]} ns={ns} title={title} about={about} text={d.current[ns]} versions={d.history.filter((v) => v.namespace === ns)} />
+              <Profile key={ns + d.current[ns]} ns={ns} path="/context" title={title} about={about} text={d.current[ns]} versions={d.history.filter((v) => v.namespace === ns)} />
             ))}
           </div>
         )}
@@ -32,9 +32,9 @@ export function Context() {
   );
 }
 
-function Profile({ ns, title, about, text, versions }: { ns: Namespace; title: string; about: string; text: string; versions: Version[] }) {
+export function Profile({ ns, path, title, about, text, versions }: { ns: Namespace; path: string; title: string; about: ReactNode; text: string; versions: Version[] }) {
   const [draft, setDraft] = useState(text);
-  const save = useAct((content: string) => api(`/context/${ns}`, "PUT", { content }));
+  const save = useAct((content: string) => api(`${path}/${ns}`, "PUT", { content }));
   const earlier = versions.filter((v) => v.content !== text);
   return (
     <section aria-labelledby={ns}>

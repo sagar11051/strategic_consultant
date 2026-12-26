@@ -61,7 +61,8 @@ flowchart TB
     review --> gate3{{"You check the report"}}
     gate3 -- ask for more --> agents
     gate3 -- approve --> saved["Saved report and PDF"]
-    gate1 & gate2 & gate3 -. your corrections .-> memory[("Memory of how<br/>you work")]
+    saved -. what it learned .-> memory[("Memory of you, your company,<br/>and past work")]
+    gate1 & gate2 & gate3 -. your corrections .-> memory
     memory -.-> context
     classDef wait fill:#f2b705,stroke:#10242e,color:#10242e
     class gate1,gate2,gate3 wait
@@ -70,7 +71,31 @@ flowchart TB
 - **Each question has its own permissions.** A question you marked "company documents only" has no tool that can reach the web.
 - **Sources are kept.** Findings list their evidence, and citations to sources that were never found are removed.
 - **The sums are done by code.** The model says what to calculate, using only numbers from the findings. If the reviewer still disputes a claim after one correction, you see that before you approve.
-- **It learns your preferences.** Corrections go into a profile that you can read, edit, and roll back.
+- **It remembers.** Say "three questions at most" once, and the next plan has three. You can read, edit, and roll back everything it remembers.
+
+### Lets you watch the agents work
+
+The studio is a second, smaller page for the research agents alone. It shows every step of the graph as it runs, and where it is waiting for you.
+
+![A live run in the studio: the steps light up as agents work, the plan, findings, and report are approved, and the memory page shows what changed.](docs/media/studio.gif)
+
+*A live run with `gpt-oss-120b` on an invented client, sped up. It took about two minutes.*
+
+- **Every step** shows what it received, what it returned, and each model and tool call it made.
+- **You answer the three reviews** on the same page: approve, edit, or say what to change.
+- **Everything is saved.** Stop a run, or restart the computer, and continue from the last finished step. Agents that had finished do not run again.
+- **Any finished run can be replayed**, step by step, without calling a model.
+
+Memory comes in two kinds, and the studio shows both:
+
+| Kind | What it holds | How long |
+|---|---|---|
+| Short-term | The conversation, the plan, the findings, and the draft of one session. A follow-up question builds on them | That session |
+| Long-term: you, your company | Facts, such as your role, your projects, and the routes you serve | Until changed |
+| Long-term: how you like things | Preferences, learned from your corrections | Until changed |
+| Long-term: past work | What was asked, found, and decided, with dates | Until changed |
+
+[Start the studio](#watch-the-agents-in-the-studio)
 
 ### Produces a report you can send
 
@@ -132,7 +157,7 @@ flowchart TB
 | Part | Choice |
 |---|---|
 | Agents | LangGraph 1.3, with pauses for review saved as checkpoints |
-| Models | `gpt-oss-120b`, `gpt-oss-20b`, and Mistral Small 3.2 on OVHcloud, through an OpenAI-compatible API |
+| Models | `gpt-oss-120b` on OVHcloud, through an OpenAI-compatible API |
 | Search | BGE-M3 embeddings with combined vector and keyword search |
 | Server | Python 3.12, FastAPI, SQLAlchemy |
 | Dashboard | React 19, Vite, TanStack Query |
@@ -156,6 +181,17 @@ uv run strategic-consultant demo
 Open http://127.0.0.1:8000. The demo uses a temporary database and sends nothing anywhere.
 
 Things to try: fix the held booking under **Orders**, plan the question under **Research**, or save a note such as "We will send a quote by Friday" on a client's page.
+
+## Watch the agents in the studio
+
+```bash
+uv run strategic-consultant studio --demo   # scripted answers, no key
+uv run strategic-consultant studio          # live, needs OVH_KEY in .env
+```
+
+Open http://127.0.0.1:8100. Give it a question and paste in what it should know. With only `OVH_KEY` set, the agents work from your notes and their memory. Add `TAVILY_API_KEY` for web research, and the Supabase keys for your own documents.
+
+The studio has no sign-in, so it only answers on your own computer. Its runs and memory are kept in `.data/studio`, apart from the dashboard's.
 
 ## Run it for real
 
@@ -185,7 +221,7 @@ The tests run the real agent graph, database, and API against the scripted model
 
 This is a working demo and a starting point for a pilot. It has not been used in production.
 
-- **Booking emails** were tested with live models on invented emails only. In 32 readings of 16 emails, 235 of 236 fields came out right, and the one mistake was flagged. In 27 readings of 9 emails with a hidden instruction, the model obeyed 24 times, and all 27 were held for a person. Real emails will be messier, so a pilot should start by measuring a company's own.
-- **Research** was tested end to end with live models on an invented client. A run with one follow-up took about four minutes. The costs and sources were right, but small slips remain: one report gave the break-even as 23 cbm in one section and "roughly 24" in another. Read a report before you send it.
+- **Booking emails** were tested with live models on invented emails only. In 64 readings of 16 emails, 471 of 472 fields came out right, and the one mistake was flagged. In 72 readings of 9 emails with a hidden instruction, the model obeyed 62 times, and all 72 were held for a person. Real emails will be messier, so a pilot should start by measuring a company's own.
+- **Research** was tested with live models on two invented clients. In 24 runs of one question, 23 recommended the option that earns more. A run takes about two minutes of work. Small slips remain in side figures: the break-even volume differed between runs. Read a report before you send it.
 - **Connections** to HubSpot, SMTP, and the order webhook are tested against stand-ins, not live accounts. Supabase document search and Tavily web search have not been tested live in this version.
 - It runs as one server process, which suits a small team.

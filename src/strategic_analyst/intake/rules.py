@@ -95,7 +95,7 @@ def _parse_date(value: str) -> date | None:
 
 
 def _squash(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    return re.sub(r"\s+", " ", text.replace("\u2011", "-")).strip().casefold()
 
 
 def check_order(

@@ -21,7 +21,7 @@ from strategic_analyst.configuration import AgentConfiguration
 from strategic_analyst.llm import get_llm
 from strategic_analyst.prompts import REPORT_SUPERVISOR_SYSTEM_PROMPT, SECTION_REVIEW_PROMPT
 from strategic_analyst.schemas import RESET, AgentState, ReportStructure, SupervisorReview
-from strategic_analyst.subgraphs.report.figures import unsupported, work_out
+from strategic_analyst.subgraphs.report.figures import fill_in, unsupported, work_out
 
 
 def findings_text(findings: dict) -> str:
@@ -33,6 +33,12 @@ def findings_text(findings: dict) -> str:
         + (f"\nNot known: {f['gaps']}" if f.get("gaps") else "")
         for f in findings.values()
     )
+
+
+def _reader(state: AgentState) -> str:
+    """Only this much of the profile. Given all of it, a writer named the user's other client in a report."""
+    role, company = state.get("user_role") or "a manager", state.get("company_name")
+    return f"{role} at {company}" if company and company not in role else role
 
 
 def _send(state: AgentState, section_id: str, section: dict, brief: dict, critique: str = "") -> Send:
@@ -49,7 +55,7 @@ def _send(state: AgentState, section_id: str, section: dict, brief: dict, critiq
             "sources": state["sources"],
             "findings": findings_text(state["research_findings"]),
             "user_preferences": memory["user_preferences"],
-            "user_profile": memory["user_profile"],
+            "reader": _reader(state),
             "supervisor_critique": critique,
             "user_id": state["user_id"],
             "messages": [],
@@ -67,7 +73,7 @@ async def report_supervisor(state: AgentState, config: RunnableConfig, store: Ba
                 {
                     "role": "system",
                     "content": REPORT_SUPERVISOR_SYSTEM_PROMPT.format(
-                        user_profile=memory["user_profile"],
+                        reader=_reader(state),
                         user_preferences=memory["user_preferences"],
                         company_profile=memory["company_profile"],
                     ),
@@ -81,10 +87,11 @@ async def report_supervisor(state: AgentState, config: RunnableConfig, store: Ba
             ]
         )
     )
-    evidence = findings_text(state["research_findings"])
+    facts = f"{findings_text(state['research_findings'])}\n{state.get('client_brief') or ''}"
     brief = {
-        "answer": structure.answer,
-        "figures": work_out(structure.figures, evidence) or "None.",
+        "question": state["query"],
+        "answer": fill_in(structure.answer, structure.figures, facts),
+        "figures": work_out(structure.figures, facts) or "None.",
         "titles": [s.title for s in structure.sections],
     }
     return Command(
@@ -94,7 +101,7 @@ async def report_supervisor(state: AgentState, config: RunnableConfig, store: Ba
                 f"section_{i}",
                 {
                     "title": s.title,
-                    "instructions": f"{s.instructions}\nAt most {s.word_count_target} words.\n"
+                    "instructions": f"{fill_in(s.instructions, structure.figures, facts)}\nAt most {s.word_count_target} words.\n"
                     f"{structure.formatting_notes}",
                     "order": i,
                 },
@@ -169,18 +176,22 @@ async def report_assembler(state: AgentState, config: RunnableConfig, store: Bas
 
 def assemble(title: str, sections: list[dict], sources: list[str]) -> str:
     parts = [f"# {title}"]
-    parts += [f"## {s['title']}\n\n{_clean(s['title'], s['content'], len(sources))}" for s in sections]
+    parts += [f"## {s['title']}\n\n{_clean(s['title'], s['content'], sources)}" for s in sections]
     if sources:
         parts.append("## Sources\n\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(sources, 1)))
     return "\n\n".join(parts)
 
 
-def _clean(title: str, content: str, source_count: int) -> str:
-    """Drop a repeated section title and any citation that points at no source."""
+def _clean(title: str, content: str, sources: list[str]) -> str:
+    """Drop a repeated section title, number citations made by name, and remove those that point nowhere."""
     first, _, rest = content.strip().partition("\n")
     if first[:1] in "#*" and first.strip("#* ").lower() == title.strip().lower():
         content = rest.strip()
     content = re.sub(r"【(\d{1,3})[^】]*】", r"[\1]", content)  # how gpt-oss sometimes cites
+    content = re.sub(r"(?<=\d) %", "%", content)
+    content = re.sub(r" ?\(F\d+\)", "", content)  # a figure's internal name
+    for i, source in enumerate(sources, 1):
+        content = re.sub(rf"[\[【]{re.escape(source)}[\]】](?!\()", f"[{i}]", content, flags=re.IGNORECASE)
     return re.sub(
-        r" ?\[(\d{1,3})\](?!\()", lambda m: m[0] if 1 <= int(m[1]) <= source_count else "", content
+        r" ?\[(\d{1,3})\](?!\()", lambda m: m[0] if 1 <= int(m[1]) <= len(sources) else "", content
     ).strip()

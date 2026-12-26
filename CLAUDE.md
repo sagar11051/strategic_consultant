@@ -16,13 +16,13 @@
 | Concern | Choice |
 |---|---|
 | Agent framework | LangGraph (`langgraph>=1.3`) |
-| LLM | OVH AI Endpoints, by role in `llm.py`: `gpt-oss-120b` (primary), `Mistral-Small-3.2-24B-Instruct-2506` (utility), `gpt-oss-20b` (writer). `strategic-consultant doctor` checks OVH still serves them. |
+| LLM | OVH AI Endpoints, by role in `llm.py` (primary, utility, writer). All three are `gpt-oss-120b`. `strategic-consultant doctor` checks OVH still serves them. |
 | LLM SDK | `langchain-openai` (`ChatOpenAI` with OVH `base_url`) |
 | Embeddings | BGE-M3 via OVH AI Endpoint (`https://bge-m3.endpoints.kepler.ai.cloud.ovh.net/api/text2vec`, 1024 dims) — same token as LLM (`OVH_KEY`) |
 | Vector DB / Company DB | Supabase (pgvector) |
 | Web search | Tavily (`tavily-python`, async client) |
 | Memory persistence | LangGraph `BaseStore` (`InMemoryStore` for dev, `AsyncPostgresStore` for prod), with versions kept in the workspace database |
-| Graph state persistence | LangGraph `MemorySaver` (dev) / `AsyncPostgresSaver` (prod) |
+| Graph state persistence | LangGraph `MemorySaver` (dev) / `AsyncPostgresSaver` (prod) / `AsyncSqliteSaver` (studio) |
 | Workspace data | SQLAlchemy 2 async: SQLite file locally, Postgres schema `workspace` in prod |
 | API | FastAPI, one process, one worker (runs are tasks inside it) |
 | Dashboard | React, TypeScript, Vite, TanStack Query, in `web/`. Plain CSS, no component library |
@@ -44,8 +44,8 @@ src/strategic_analyst/
   llm.py                   ← model names by role, get_llm(role)
   memory.py                ← get / write / update_memory (async, locked per namespace)
   settings.py              ← environment, read once
-  cli.py                   ← demo | serve | create-user | doctor
-  nodes/                   ← context_loader, planner, hitl_gates, report_saver
+  cli.py                   ← demo | studio | serve | create-user | doctor
+  nodes/                   ← context_loader, planner, hitl_gates, report_saver, memory_writer
   subgraphs/research/      ← supervisor, task_agent, research_graph
   subgraphs/report/        ← supervisor, writer_agent, report_graph; figures.py does the sums, and assembly is plain code
   tools/                   ← tools, base.py registry, loop.py (the shared tool loop)
@@ -53,9 +53,11 @@ src/strategic_analyst/
   integrations/            ← crm.py, order_webhook.py, mail.py, apps.py (MCP)
   reports/                 ← blocks.py (Markdown → plain data), pdf.py, template.typ, fonts/
   workspace/               ← models.py, db.py, briefs.py (client summary given to agents)
-  server/                  ← app.py, auth.py, routes.py, runs.py (drives the graph for the dashboard)
+  server/                  ← app.py, auth.py, routes.py, gates.py (reviews), runs.py (drives the graph for the dashboard)
+  studio/                  ← a second, local server that shows every step of the graph live
+                             board.py (the steps), watch.py (graph events), service.py (runs), records.py, app.py
   demo/                    ← scripted model, invented data, demo search and CRM
-web/src/                   ← dashboard: api.ts, ui.tsx, styles.css, pages/
+web/src/                   ← dashboard: api.ts, ui.tsx, styles.css, pages/; studio/ is the studio's page
 tests/
 docs/media/                ← README screenshots, recording, sample report
 ```
@@ -95,6 +97,9 @@ docs/media/                ← README screenshots, recording, sample report
 | `("strategic_analyst", user_id, "user_preferences")` | `"preferences"` | Research style, report format, verbosity |
 | `("strategic_analyst", user_id, "episodic_memory")` | `"episodes"` | Important dates, temporal notes per session |
 
+- These four are long-term memory. Short-term memory is the thread: its messages and working state in the checkpointer, plus `session_notes`, which carries each finished answer into follow-up questions.
+- What belongs in each namespace is defined once, in `MEMORY_SCOPES` (`prompts.py`). `memory_writer` updates them when a session ends.
+- Report writers get the reader's role and company, never the whole user profile. Given all of it, they named the user's other client in a report.
 - All memory reads inject content into system prompts at runtime.
 - Agents write memory only through `update_memory` (utility model, targeted-update prompt) — **never overwrite the whole profile**. `write_memory` is for edits a person made. Values are `{"content": str}`: LangGraph rejects bare strings.
 
@@ -404,6 +409,9 @@ async with AsyncPostgresSaver.from_conn_string(os.getenv("SUPABASE_DB_URL")) as 
 - Give the utility model one job per call and a fixed set of fields. With an open list of fields, or two jobs at once, it returned empty lists or never stopped.
 - Text from outside the company can steer a model. Never rely on a prompt to prevent it: detect it in a separate call and make a person look (`intake/extract.py`).
 - Report arithmetic goes through `subgraphs/report/figures.py`. Writers use its results and never calculate.
+- Research agents run at the same time and cannot see each other's answers. Each gets the other tasks' questions, so "the revenue from T1" can be worked out again.
+- Prompts that compare options include `COMPARING_OPTIONS`. An assumption the planner writes into a question is trusted by every later step.
+- After a prompt change, run a few live cases and read the reports. Tests use a scripted model and cannot see a bad recommendation.
 - Import LangGraph primitives at top: `from langgraph.graph import StateGraph, START, END`, `from langgraph.types import interrupt, Command`.
 
 ---
@@ -428,6 +436,7 @@ uv sync
 npm --prefix web ci && npm --prefix web run build
 
 uv run strategic-consultant demo      # invented data, scripted model, no keys
+uv run strategic-consultant studio    # watch and steer the agents; --demo needs no keys
 uv run strategic-consultant doctor    # check models and connections
 uv run strategic-consultant serve     # real use, needs .env
 

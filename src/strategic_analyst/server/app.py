@@ -67,14 +67,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(
-        title="Strategic Consultant", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
-    )
+def protect(app: FastAPI) -> None:
+    """Refuse writes from other sites, and send the headers that keep model text from running as code."""
 
     @app.middleware("http")
-    async def protect(request: Request, call_next) -> Response:
-        # A browser always sends Origin on cross-site writes, so this stops other sites using the cookie.
+    async def guard(request: Request, call_next) -> Response:
+        # A browser always sends Origin on cross-site writes.
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
             if urlsplit(origin).netloc != request.headers.get("host"):
@@ -86,18 +84,19 @@ def create_app() -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
-    app.include_router(router)
+
+def serve_pages(app: FastAPI, index: str) -> None:
+    """Built files, or `index` for the app's own routes. Add this after the API."""
 
     @app.get("/api/{path:path}", include_in_schema=False)
     async def unknown_api(path: str) -> Response:
         return JSONResponse({"detail": "Not found."}, status_code=404)
 
     @app.get("/{path:path}", include_in_schema=False)
-    async def frontend(path: str) -> Response:
-        """Built files, or index.html for the app's own routes."""
-        if not (WEB_DIST / "index.html").is_file():
+    async def page(path: str) -> Response:
+        if not (WEB_DIST / index).is_file():
             return Response(
-                "The dashboard is not built. Run: npm --prefix web ci && npm --prefix web run build\n", 503
+                "The pages are not built. Run: npm --prefix web ci && npm --prefix web run build\n", 503
             )
         file = (WEB_DIST / path).resolve()
         if path and file.is_file() and file.is_relative_to(WEB_DIST):
@@ -107,6 +106,14 @@ def create_app() -> FastAPI:
                 else None
             )
             return FileResponse(file, headers=immutable)
-        return FileResponse(WEB_DIST / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(WEB_DIST / index, headers={"Cache-Control": "no-cache"})
 
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Strategic Consultant", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+    )
+    protect(app)
+    app.include_router(router)
+    serve_pages(app, "index.html")
     return app

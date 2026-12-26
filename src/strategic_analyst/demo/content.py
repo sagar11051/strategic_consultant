@@ -18,6 +18,11 @@ QUESTION = (
     "Should we offer Tidewell Homeware a fixed weekly container instead of booking each shipment as LCL?"
 )
 
+NOTES = (
+    "Tidewell Homeware ships from Ningbo to Rotterdam most weeks. On a call they raised late deliveries and "
+    "asked for a fixed arrival day. Their warehouse holds about ten days of stock."
+)
+
 WEEKLY_CBM = [26, 22, 25, 24, 27, 21, 25, 26, 20, 24, 27, 22, 23]
 LCL_PER_CBM = 118
 WEEKLY_BOX = 2_710  # 20-foot container 2,450 + consolidation handling 260
@@ -296,6 +301,9 @@ The sample is 50 bookings from one fortnight. The eight-minute figure is an esti
 2. Interviews with two operators
 """,
 }
+
+# What the scripted model adds to Mara's profile once the session is over.
+LEARNED_PROJECT = "Project: a fixed weekly container for Tidewell Homeware"
 
 MEMORY = {
     "user_profile": f"Name: {USER_NAME}\nRole: {USER_ROLE} at {COMPANY}\nStyle: direct, wants the recommendation "

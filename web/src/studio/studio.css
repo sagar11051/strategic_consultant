@@ -1,0 +1,126 @@
+/* The studio. Colours and type come from ../styles.css, and yellow still only means "waiting for you". */
+
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; padding: 0.7rem clamp(1rem, 3vw, 2rem); background: var(--paper); border-bottom: 1px solid var(--line); }
+.brand { font: 600 1.15rem/1.2 var(--narrow); }
+.top nav { display: flex; gap: 0.25rem; margin-right: auto; }
+.top nav a { padding: 0.3rem 0.75rem; border-radius: 4px; color: var(--soft); text-decoration: none; }
+.top nav a:hover { color: var(--ink); background: var(--ground); }
+.top nav a.active { color: var(--ink); font-weight: 600; background: var(--ground); }
+.working-for { display: flex; align-items: center; gap: 0.6rem; color: var(--soft); white-space: nowrap; }
+.working-for select { width: auto; max-width: 14rem; padding: 0.3rem 0.5rem; color: var(--ink); }
+main#main.studio { max-width: 84rem; margin: 0 auto; padding: 1.5rem clamp(1rem, 3vw, 2rem) 5rem; }
+.first { max-width: 36rem; margin-top: 2rem; }
+.first form { margin-top: 1.5rem; }
+.sources { max-width: 60ch; }
+code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+.run-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem 2rem; margin-bottom: 1rem; }
+.run-head h1 { max-width: 60rem; text-wrap: pretty; font-size: clamp(1.35rem, 1.1rem + 0.9vw, 1.8rem); }
+.stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 1.1rem; margin-top: 0.45rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+
+/* ── Board ────────────────────────────────────────────────────────────────
+   Drawn like the panel in a signal box: the line lights up as the work moves along it. */
+
+.board { padding: 1rem 1.5rem 1.25rem; overflow-x: auto; background: var(--ink); border-radius: 6px; color: #fff; scrollbar-color: #3a5663 transparent; }
+.board-inner { position: relative; }
+.board svg { position: absolute; inset: 0; }
+.track, .loop { fill: none; stroke: #2f4a57; stroke-width: 3; transition: stroke 0.4s; }
+.track.thin { stroke-width: 2; }
+.track.past { stroke: #86b4c2; }
+.track.now { stroke: #7fd0e6; stroke-dasharray: 8 7; animation: move 0.7s linear infinite; }
+.loop { stroke-width: 1.5; }
+.loop.past { stroke: #86b4c2; }
+.tip.idle { fill: #2f4a57; }
+.tip.past { fill: #86b4c2; }
+@keyframes move { to { stroke-dashoffset: -15; } }
+
+.lane-title { position: absolute; left: 0; display: flex; align-items: center; color: #a9bfc6; font: 600 1.05rem var(--narrow); }
+.node, .unit { position: absolute; border: 1.5px solid #3a5663; border-radius: 4px; background: var(--ink); color: #a9bfc6; font: inherit; cursor: pointer; transition: background 0.3s, border-color 0.3s, color 0.3s; }
+.node { display: grid; align-content: center; justify-items: start; padding: 0 0.7rem; text-align: left; }
+.node.team::before { content: ""; position: absolute; inset: -5px 4px auto; height: 4px; border: 1.5px solid; border-color: inherit; border-bottom: 0; border-radius: 4px 4px 0 0; }
+.node-label { max-width: 100%; overflow: hidden; font: 600 1rem/1.25 var(--narrow); white-space: nowrap; text-overflow: ellipsis; }
+.node-note { min-height: 0; font-size: 0.82rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.node-note:empty { display: none; }
+.node:hover, .unit:not(:disabled):hover { border-color: #fff; }
+.board :focus-visible { outline-color: #fff; }
+.node[aria-pressed="true"] { outline: 2px solid #fff; outline-offset: 3px; }
+.unit { display: grid; place-items: center; padding: 0; font-size: 0.88rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.unit:disabled { cursor: default; opacity: 0.6; }
+.unit sup { font-size: 0.66rem; font-weight: 500; line-height: 1; }
+.unit:has(sup) { grid-auto-flow: column; gap: 0.2rem; }
+:is(.node, .unit).s-done { background: #1f3d4a; border-color: #86b4c2; color: #fff; }
+:is(.node, .unit).s-running { background: var(--sea); border-color: #7fd0e6; color: #fff; }
+.node.s-running { animation: glow 1.6s ease-in-out infinite; }
+:is(.node, .unit).s-waiting { background: var(--signal); border-color: var(--signal); color: var(--ink); }
+:is(.node, .unit).s-failed { background: var(--bad); border-color: #ff9d92; color: #fff; }
+:is(.node, .unit).s-stopped { border-style: dashed; border-color: #fff; color: #fff; }
+.s-done .node-note { color: #b9d2da; }
+@keyframes glow { 50% { box-shadow: 0 0 0 5px rgb(127 208 230 / 0.28); } }
+
+.replay { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.6rem; }
+.replay input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; accent-color: var(--sea); }
+
+.tabs { display: flex; gap: 0.25rem; margin: 1.25rem 0 1.5rem; border-bottom: 1px solid var(--line); }
+.tabs button { margin-bottom: -1px; padding: 0.5rem 1rem; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--soft); font: 500 1.05rem var(--sans); cursor: pointer; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+
+/* ── Work ───────────────────────────────────────────────────────────────── */
+
+.units li { padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.unit-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+.unit-head strong { font-weight: 500; }
+.unit-head .tag { font-variant-numeric: tabular-nums; }
+.clip { display: -webkit-box; margin-top: 0.2rem; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.panel + .panel, .empty + .panel { margin-top: 1rem; }
+.log .memory::before { background: var(--good); }
+.log .memory p { color: var(--good); font-weight: 500; }
+
+.detail-head { display: flex; justify-content: space-between; align-items: center; }
+.visit { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.visit > :not(summary) { margin-top: 0.5rem; }
+.calls > li + li { margin-top: 0.3rem; }
+.values dl { margin: 0; }
+.values dt { margin-top: 0.75rem; }
+.values dd { margin: 0; }
+.visit pre, .fields pre, .talk pre, .long-term pre { max-height: 26rem; overflow: auto; padding: 0.6rem 0.75rem; background: var(--paper); border: 1px solid var(--line); font: 400 0.95rem/1.5 var(--sans); }
+
+/* ── State ──────────────────────────────────────────────────────────────── */
+
+.split.state { grid-template-columns: 17rem minmax(0, 1fr); }
+.steps-list { max-height: 40rem; overflow-y: auto; margin-top: 0.75rem; }
+.steps-list button { display: grid; gap: 0.1rem; width: 100%; padding: 0.5rem 0.85rem; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.steps-list button:hover { background: #e7eeee; }
+.steps-list button[aria-current] { background: var(--paper); box-shadow: inset 4px 0 var(--ink); }
+.steps-list .title { font-weight: 500; }
+.fields { margin-top: 0.75rem; }
+.fields details { padding: 0.5rem 0.75rem; border-top: 1px solid var(--line); border-left: 4px solid transparent; }
+.fields .changed { border-left-color: var(--sea); }
+.fields pre { margin-top: 0.5rem; }
+.empty-fields { margin-top: 1rem; }
+
+/* ── Memory ─────────────────────────────────────────────────────────────── */
+
+.columns.memory { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.talk { margin-top: 1rem; }
+.talk li { padding: 0.75rem 0 0.75rem 0.9rem; border-left: 3px solid var(--line); }
+.talk .human { border-color: var(--sea); }
+.talk pre { max-height: none; padding: 0; border: 0; background: none; }
+.talk details pre { margin-top: 0.5rem; }
+.talk summary { font-weight: 400; }
+.long-term { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.long-term > * + * { margin-top: 0.4rem; }
+.diff { display: grid; gap: 1px; }
+.diff del, .diff ins { padding: 0.3rem 0.6rem; text-decoration: none; overflow-wrap: anywhere; }
+.diff del { background: var(--bad-wash); }
+.diff ins { background: var(--good-wash); }
+.diff del::before { content: "Removed: "; color: var(--bad); font-weight: 500; }
+.diff ins::before { content: "Added: "; color: var(--good); font-weight: 500; }
+
+@media (max-width: 860px) {
+  .split.state, .columns.memory { grid-template-columns: minmax(0, 1fr); }
+  .steps-list { max-height: 16rem; }
+  .run-head { flex-wrap: wrap; }
+  .working-for { font-size: 0; gap: 0; }
+  .working-for select { font-size: 1rem; }
+}

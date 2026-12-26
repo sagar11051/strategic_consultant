@@ -10,20 +10,20 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.outputs import ChatResult
+from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
 from openai import LengthFinishReasonError
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from strategic_analyst.prompts import ONE_LINE_JSON
 from strategic_analyst.settings import get_settings
 
 Role = Literal["primary", "utility", "writer"]
 
 MODELS: dict[Role, str] = {
     "primary": "gpt-oss-120b",  # planning, research, review, synthesis
-    "utility": "Mistral-Small-3.2-24B-Instruct-2506",  # memory edits, extraction, metadata, email
-    "writer": "gpt-oss-20b",  # report sections
+    "utility": "gpt-oss-120b",  # memory edits, extraction, metadata, email
+    "writer": "gpt-oss-120b",  # report sections
 }
 
 EMBEDDING_MODEL = "bge-m3"
@@ -37,25 +37,46 @@ class ModelNotConnected(RuntimeError):
 BAD_REPLY = (LengthFinishReasonError, ValidationError)
 
 
-class OVHChat(ChatOpenAI):
-    """
-    ChatOpenAI, made dependable for structured answers.
+_PLAIN = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u2011": "-"})
 
-    The utility model indents its JSON and sometimes never stops adding spaces, until the request times
-    out. Asking it for one line prevents that. Now and then either model breaks off or adds stray tokens,
-    so a bad reply is asked for again.
-    """
+
+def plain_text(value: Any) -> Any:
+    """gpt-oss is fond of non-breaking spaces and hyphens. Plain ones can be matched, searched, and printed."""
+    if isinstance(value, str):
+        return value.translate(_PLAIN)
+    if isinstance(value, list):
+        return [plain_text(v) for v in value]
+    if isinstance(value, dict):
+        return {k: plain_text(v) for k, v in value.items()}
+    if isinstance(value, BaseModel):
+        return value.model_copy(
+            update={name: plain_text(getattr(value, name)) for name in type(value).model_fields}
+        )
+    return value
+
+
+class OVHChat(ChatOpenAI):
+    """ChatOpenAI that asks again when a structured answer breaks off, and returns plain characters."""
 
     def with_structured_output(self, schema: Any = None, **kwargs: Any) -> Runnable:
         structured = super().with_structured_output(schema, **kwargs)
-        if self.model_name == MODELS["utility"]:
-            structured = RunnableLambda(_on_one_line) | structured
-        return structured.with_retry(retry_if_exception_type=BAD_REPLY, stop_after_attempt=3)
+        # A reply that ran on without end does so again with the same settings, so the last try differs.
+        other = self.model_copy(update={"temperature": 0.7, "frequency_penalty": 0.4})
+        last_try = ChatOpenAI.with_structured_output(other, schema, **kwargs)
+        return (
+            structured.with_retry(retry_if_exception_type=BAD_REPLY, stop_after_attempt=2).with_fallbacks(
+                [last_try], exceptions_to_handle=BAD_REPLY
+            )
+            | plain_text
+        )
 
-
-def _on_one_line(messages: list[dict]) -> list[dict]:
-    system, *rest = messages
-    return [{**system, "content": system["content"] + ONE_LINE_JSON}, *rest]
+    def _create_chat_result(self, *args: Any, **kwargs: Any) -> ChatResult:
+        result = super()._create_chat_result(*args, **kwargs)
+        for generation in result.generations:
+            message = generation.message
+            message.content = plain_text(message.content)
+            message.tool_calls = plain_text(message.tool_calls)
+        return result
 
 
 def get_llm(role: Role = "primary", temperature: float = 0.1) -> Any:

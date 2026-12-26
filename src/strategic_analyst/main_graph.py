@@ -12,6 +12,7 @@ Graph flow:
     → report_subgraph       (compiled report-writing subgraph)
     → hitl_final_gate       (HITL 3; Command → save_report_node | report_subgraph | ...)
     → save_report_node      (persist to Supabase)
+    → memory_writer         (what outlives the session, into long-term memory)
     → END
 
 Module-level `graph` is compiled WITHOUT checkpointer/store so that
@@ -35,6 +36,7 @@ from strategic_analyst.nodes.hitl_gates import (
     hitl_final_gate,
     hitl_plan_gate,
 )
+from strategic_analyst.nodes.memory_writer import memory_writer
 from strategic_analyst.nodes.planner import planner_agent
 from strategic_analyst.nodes.report_saver import save_report_node
 from strategic_analyst.schemas import AgentInput, AgentState
@@ -58,6 +60,7 @@ def _build_builder() -> StateGraph:
     builder.add_node("report_subgraph", report_graph)  # compiled subgraph
     builder.add_node("hitl_final_gate", hitl_final_gate)
     builder.add_node("save_report_node", save_report_node)
+    builder.add_node("memory_writer", memory_writer)
 
     # ── Static edges ──────────────────────────────────────────────────────────
     builder.add_edge(START, "context_loader")
@@ -69,7 +72,8 @@ def _build_builder() -> StateGraph:
     # hitl_discovery_gate → report_subgraph | research_subgraph | END via Command
     builder.add_edge("report_subgraph", "hitl_final_gate")
     # hitl_final_gate → save_report_node | report_subgraph | ... via Command
-    builder.add_edge("save_report_node", END)
+    builder.add_edge("save_report_node", "memory_writer")
+    builder.add_edge("memory_writer", END)
 
     return builder
 

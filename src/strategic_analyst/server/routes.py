@@ -22,7 +22,7 @@ from strategic_analyst.intake.extract import MAX_CHARS, extract_fields, read_fil
 from strategic_analyst.intake.rules import FIELD_NAMES, FIELDS, check_order, status_for
 from strategic_analyst.integrations import mail, order_webhook
 from strategic_analyst.integrations.crm import get_crm
-from strategic_analyst.llm import MODELS, get_llm
+from strategic_analyst.llm import MODELS, ModelNotConnected, get_llm
 from strategic_analyst.memory import NAMESPACE_TYPES
 from strategic_analyst.prompts import COMMITMENT_EXTRACTION_PROMPT, EMAIL_DRAFT_PROMPT
 from strategic_analyst.reports.blocks import split_report
@@ -779,6 +779,8 @@ async def create_draft(body: DraftIn, user: CurrentUser, request: Request) -> di
             .with_structured_output(EmailDraft)
             .ainvoke([{"role": "system", "content": system}, {"role": "user", "content": body.goal}])
         )
+    except ModelNotConnected as exc:
+        raise HTTPException(503, str(exc)) from exc
     except Exception as exc:
         logger.exception("Drafting an email failed")
         raise HTTPException(502, "The email could not be drafted just now. Try again.") from exc
@@ -926,6 +928,8 @@ async def _duplicate_of(s: AsyncSession, user: User, fields: dict, order_id: str
 async def _intake(text: str, name: str, user: User) -> dict:
     try:
         fields = await extract_fields(text)
+    except ModelNotConnected as exc:
+        raise HTTPException(503, str(exc)) from exc
     except Exception as exc:
         logger.exception("Order extraction failed")
         raise HTTPException(

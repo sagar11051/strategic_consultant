@@ -152,6 +152,12 @@ async def test_a_failed_reading_saves_nothing(api, monkeypatch):
     assert len((await api.get("/api/orders")).json()["orders"]) == before
 
 
+async def test_a_missing_model_key_is_named(api, monkeypatch):
+    monkeypatch.setattr("strategic_analyst.llm.get_settings", lambda: Settings())
+    response = await api.post("/api/orders", json={"text": booking()})
+    assert (response.status_code, "OVH_KEY" in response.json()["detail"]) == (503, True)
+
+
 # ── Delivery to a transport system ───────────────────────────────────────────
 
 LIVE = Settings(order_webhook_url="https://tms.example/orders", order_webhook_secret="s3cret")

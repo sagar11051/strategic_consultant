@@ -25,6 +25,10 @@ MODELS: dict[Role, str] = {
 EMBEDDING_MODEL = "bge-m3"
 
 
+class ModelNotConnected(RuntimeError):
+    """No model key is set. The message is fit to show to the person using the dashboard."""
+
+
 def get_llm(role: Role = "primary", temperature: float = 0.1) -> Any:
     """Chat model for a role. Demo mode returns the offline scripted model instead."""
     settings = get_settings()
@@ -34,7 +38,7 @@ def get_llm(role: Role = "primary", temperature: float = 0.1) -> Any:
         return DemoChatModel(role=role)
 
     if not settings.ovh_key:
-        raise RuntimeError("OVH_KEY is not set. Add it to .env, or start the demo workspace instead.")
+        raise ModelNotConnected("OVH_KEY is not set. Add it to .env, or start the demo workspace instead.")
 
     return ChatOpenAI(
         model=MODELS[role],

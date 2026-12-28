@@ -108,7 +108,12 @@ async def hybrid_search(query_text: str, limit: int = 10) -> str:
         return search_documents(query_text, limit)
     if not get_settings().has_documents:
         return NOT_CONNECTED
-    rows = await _call_rpc(
+    return _format_results(await hybrid_rows(query_text, limit), "RRF score")
+
+
+async def hybrid_rows(query_text: str, limit: int) -> list[dict]:
+    """Matching passages: content, heading, page_number, document_title, source_path, score."""
+    return await _call_rpc(
         "hybrid_search",
         {
             "query_embedding": await embed(query_text),
@@ -116,7 +121,6 @@ async def hybrid_search(query_text: str, limit: int = 10) -> str:
             "match_count": max(1, min(limit, 20)),
         },
     )
-    return _format_results(rows, "RRF score")
 
 
 @tool

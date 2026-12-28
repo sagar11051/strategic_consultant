@@ -7,6 +7,7 @@ which a model wrote, reaches React and Typst as data and never as markup or code
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from markdown_it import MarkdownIt
@@ -116,3 +117,46 @@ def split_report(markdown: str) -> tuple[str, list[Node]]:
     if blocks and blocks[0]["type"] == "heading" and blocks[0]["level"] == 1:
         return plain_text(blocks[0]["children"]), blocks[1:]
     return "", blocks
+
+
+def split_sources(blocks: list[Node]) -> tuple[list[Node], list[str]]:
+    """(blocks without the closing Sources section, the source names in order)."""
+    for i, block in enumerate(blocks):
+        rest = blocks[i + 1 :]
+        if (
+            block["type"] == "heading"
+            and plain_text(block["children"]).strip().casefold() == "sources"
+            and [b["type"] for b in rest] == ["list"]
+        ):
+            return blocks[:i], [plain_text(item).strip() for item in rest[0]["items"]]
+    return blocks, []
+
+
+def link_citations(node: Any, count: int) -> Any:
+    """A copy in which [2] in running text links to source 2, for the dashboard."""
+    if isinstance(node, list):
+        out: list[Any] = []
+        for child in node:
+            if isinstance(child, dict) and child.get("type") == "text":
+                out.extend(_cited(child["text"], count))
+            else:
+                out.append(link_citations(child, count))
+        return out
+    if isinstance(node, dict):
+        return {k: link_citations(v, count) if isinstance(v, list | dict) else v for k, v in node.items()}
+    return node
+
+
+def _cited(text: str, count: int) -> list[Node]:
+    parts = re.split(r"\[(\d{1,3})\]", text)
+    out: list[Node] = []
+    for i, part in enumerate(parts):
+        if i % 2 and 1 <= int(part) <= count:
+            out.append(
+                {"type": "link", "href": f"#source-{part}", "children": [{"type": "text", "text": part}]}
+            )
+        elif i % 2:
+            out.append({"type": "text", "text": f"[{part}]"})
+        elif part:
+            out.append({"type": "text", "text": part})
+    return out

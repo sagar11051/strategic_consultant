@@ -17,7 +17,7 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
-from strategic_analyst.demo import content
+from strategic_analyst.demo import answers, content
 
 
 def _text(message: Any) -> str:
@@ -121,6 +121,9 @@ class DemoChatModel:
         line = content.LEARNED_PROJECT if profile == "user_profile" else f"- {' '.join(last.split())[:240]}"
         updated = current if line in current else f"{current}\n{line}"
         return {"chain_of_thought": "Appended the new note.", "updated_content": updated}
+
+    def _WorkspaceAnswer(self, system: str, last: str) -> dict:
+        return answers.answer(last, system)
 
     def _EmailDraft(self, system: str, last: str) -> dict:
         contact = re.search(r"Contact: (\w+)", system)

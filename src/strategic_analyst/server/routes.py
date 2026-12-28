@@ -25,7 +25,7 @@ from strategic_analyst.integrations.crm import get_crm
 from strategic_analyst.llm import MODELS, ModelNotConnected, get_llm
 from strategic_analyst.memory import NAMESPACE_TYPES
 from strategic_analyst.prompts import COMMITMENT_EXTRACTION_PROMPT, EMAIL_DRAFT_PROMPT
-from strategic_analyst.reports.blocks import split_report
+from strategic_analyst.reports.blocks import link_citations, split_report, split_sources
 from strategic_analyst.reports.pdf import attachment, render_pdf
 from strategic_analyst.schemas import EmailDraft, ExtractedCommitments
 from strategic_analyst.server import auth
@@ -34,18 +34,22 @@ from strategic_analyst.server.gates import Answer, show_gate
 from strategic_analyst.server.runs import RunService
 from strategic_analyst.settings import get_settings
 from strategic_analyst.tools.base import available_sources
+from strategic_analyst.workspace import ask, priorities
 from strategic_analyst.workspace.briefs import client_brief
 from strategic_analyst.workspace.db import session
+from strategic_analyst.workspace.links import source_links
 from strategic_analyst.workspace.models import (
     Activity,
     Base,
     Client,
     Commitment,
     Contact,
+    Decision,
     Draft,
     MemorySnapshot,
     Order,
     Project,
+    Question,
     Report,
     Run,
     RunEvent,
@@ -106,6 +110,7 @@ def runs_service(request: Request) -> RunService:
 
 
 _DUE_ORDER = (Commitment.due_on.is_(None), Commitment.due_on, Commitment.created_at)
+_NEWEST_DECISION = (Decision.decided_on.desc(), Decision.created_at.desc())
 
 
 # ── Sign-in ───────────────────────────────────────────────────────────────────
@@ -175,10 +180,14 @@ async def today(user: CurrentUser) -> dict:
         suggested = await rows(
             s, Commitment, user, Commitment.status == "suggested", order=[Commitment.created_at]
         )
-        horizon = date.today() + timedelta(days=14)
+        horizon = date.today() + timedelta(days=priorities.HORIZON)
         due = await rows(
             s, Commitment, user, Commitment.status == "open", Commitment.due_on <= horizon, order=_DUE_ORDER
         )
+        decisions = await rows(
+            s, Decision, user, Decision.status == "standing", order=_NEWEST_DECISION, limit=3
+        )
+        board = await priorities.load_board(s, user.workspace_id)
         projects = await rows(
             s,
             Project,
@@ -187,7 +196,12 @@ async def today(user: CurrentUser) -> dict:
             order=[Project.due_on.is_(None), Project.due_on],
         )
         reports = await rows(s, Report, user, order=[Report.created_at.desc()], limit=4)
+    today_ = date.today()
     return {
+        "next": priorities.next_steps(board, today_),
+        "risks": priorities.risks(board, today_),
+        "calendar": priorities.calendar(board, today_),
+        "decisions": [dump(d, "client") for d in decisions],
         "waiting_runs": [
             {**dump(r, "client", without=("gate",)), "gate_kind": (r.gate or {}).get("kind")}
             for r in waiting_runs
@@ -300,6 +314,7 @@ async def read_client(client_id: str, user: CurrentUser) -> dict:
         projects = await rows(
             s, Project, user, Project.client_id == client_id, order=[Project.created_at.desc()]
         )
+        decisions = await rows(s, Decision, user, Decision.client_id == client_id, order=_NEWEST_DECISION)
         reports = await rows(s, Report, user, Report.client_id == client_id, order=[Report.created_at.desc()])
         drafts = await rows(s, Draft, user, Draft.client_id == client_id, order=[Draft.created_at.desc()])
     crm = get_crm()
@@ -309,6 +324,7 @@ async def read_client(client_id: str, user: CurrentUser) -> dict:
         "activity": [dump(a) for a in activity],
         "commitments": [dump(c, "client") for c in commitments],
         "projects": [dump(p, "client") for p in projects],
+        "decisions": [dump(d, "client") for d in decisions],
         "reports": [dump(r, without=("content",)) for r in reports],
         "drafts": [dump(d, "client") for d in drafts],
         "crm_connected": bool(crm and client.crm_source == crm.name),
@@ -570,6 +586,117 @@ async def update_commitment(commitment_id: str, body: CommitmentPatch, user: Cur
         return dump(commitment, "client")
 
 
+# ── Decisions ─────────────────────────────────────────────────────────────────
+
+
+class DecisionIn(BaseModel):
+    statement: Name
+    reason: Text = ""
+    client_id: str | None = None
+    decided_on: date | None = None
+    review_on: date | None = None
+
+
+class DecisionPatch(BaseModel):
+    statement: Name | None = None
+    reason: Text | None = None
+    review_on: date | None = None
+    status: Literal["standing", "replaced"] | None = None
+
+
+@router.get("/decisions")
+async def list_decisions(user: CurrentUser) -> list[dict]:
+    async with session() as s:
+        found = await rows(s, Decision, user, order=_NEWEST_DECISION)
+    return [dump(d, "client") for d in found]
+
+
+@router.post("/decisions", status_code=201)
+async def create_decision(body: DecisionIn, user: CurrentUser) -> dict:
+    async with session() as s:
+        if body.client_id:
+            await owned(s, Client, body.client_id, user)
+        decision = Decision(
+            workspace_id=user.workspace_id,
+            decided_by=user.name,
+            **{**body.model_dump(), "decided_on": body.decided_on or date.today()},
+        )
+        s.add(decision)
+        await s.flush()
+        return dump(decision)
+
+
+@router.patch("/decisions/{decision_id}")
+async def update_decision(decision_id: str, body: DecisionPatch, user: CurrentUser) -> dict:
+    async with session() as s:
+        decision = await owned(s, Decision, decision_id, user)
+        apply(decision, body)
+        await s.flush()
+        return dump(decision, "client")
+
+
+# ── Ask ───────────────────────────────────────────────────────────────────────
+
+
+class QuestionIn(BaseModel):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+
+
+@router.get("/ask")
+async def list_questions(user: CurrentUser) -> dict:
+    """Earlier questions, some to start from, and what the answers can draw on."""
+    demo_mode = get_settings().demo
+    async with session() as s:
+        board = await priorities.load_board(s, user.workspace_id)
+        records = await ask.gather(s, user.workspace_id, board)
+        earlier = await rows(s, Question, user, order=[Question.created_at.desc()], limit=20)
+    return {
+        "examples": ask.examples(board),
+        "unanswerable": demo.UNANSWERABLE if demo_mode else None,
+        "scope": ask.scope(records),
+        "recent": [{**dump(q, without=("answer",)), "found": q.answer.get("found", False)} for q in earlier],
+    }
+
+
+@router.post("/ask", status_code=201)
+async def ask_question(body: QuestionIn, user: CurrentUser) -> dict:
+    try:
+        answer = await ask.answer_question(user.workspace_id, user.workspace.name, body.question)
+    except ModelNotConnected as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("A question could not be answered")
+        raise HTTPException(502, "The question could not be answered just now. Try again.") from exc
+    async with session() as s:
+        question = Question(
+            workspace_id=user.workspace_id, author=user.name, question=body.question, answer=answer
+        )
+        s.add(question)
+    return {"id": question.id}
+
+
+@router.get("/ask/{question_id}")
+async def read_question(question_id: str, user: CurrentUser) -> dict:
+    async with session() as s:
+        question = await owned(s, Question, question_id, user)
+        changed = await ask.changed_since(s, question.answer.get("sources", []))
+    answer = question.answer
+    sources = [{**x, "changed": x["id"] in changed} for x in answer.get("sources", [])]
+    return {**dump(question, without=("answer",)), **answer, "sources": sources}
+
+
+@router.get("/documents/{slug}")
+async def read_document(slug: str, user: CurrentUser) -> dict:
+    """The invented documents of the demo. A real company's files stay where they are kept."""
+    if get_settings().demo:
+        from strategic_analyst.demo.search import documents
+
+        for d in documents():
+            if d["slug"] == slug:
+                return {"title": d["title"], "content": d["content"], "updated_at": d["updated_at"]}
+    raise HTTPException(404, "That document is not kept in this workspace.")
+
+
 # ── Research runs ─────────────────────────────────────────────────────────────
 
 
@@ -612,7 +739,14 @@ async def read_run(run_id: str, user: CurrentUser) -> dict:
     async with session() as s:
         run = await owned(s, Run, run_id, user)
         events = await s.scalars(select(RunEvent).where(RunEvent.run_id == run_id).order_by(RunEvent.id))
-        return {**dump(run, "client"), "gate": show_gate(run.gate), "events": [dump(e) for e in events]}
+        findings = (run.gate or {}).get("findings") or {}
+        names = list(dict.fromkeys(x for f in findings.values() for x in f["sources"]))
+        return {
+            **dump(run, "client"),
+            "gate": show_gate(run.gate),
+            "events": [dump(e) for e in events],
+            "sources": await source_links(s, user.workspace_id, names),
+        }
 
 
 @router.post("/runs/{run_id}/answer", status_code=202)
@@ -657,7 +791,13 @@ async def list_reports(user: CurrentUser) -> list[dict]:
 async def read_report(report_id: str, user: CurrentUser) -> dict:
     async with session() as s:
         report = await owned(s, Report, report_id, user)
-    return {**dump(report, "client", without=("content",)), "blocks": split_report(report.content)[1]}
+        blocks, names = split_sources(split_report(report.content)[1])
+        sources = await source_links(s, user.workspace_id, names)
+    return {
+        **dump(report, "client", without=("content",)),
+        "blocks": link_citations(blocks, len(names)),
+        "sources": sources,
+    }
 
 
 @router.get("/reports/{report_id}/pdf")
@@ -1070,7 +1210,14 @@ async def list_connections(user: CurrentUser, request: Request) -> list[dict]:
     apps = {name: [t.name for t in tools] for name, tools in request.app.state.app_tools.items()}
 
     def item(name: str, use: str, connected: bool, detail: str, needs: list[str]) -> dict:
-        return {"name": name, "use": use, "connected": connected, "detail": detail, "needs": needs}
+        return {
+            "name": name,
+            "use": use,
+            "connected": connected,
+            "simulated": st.demo and connected,
+            "detail": detail,
+            "needs": needs,
+        }
 
     models = "Scripted replies" if st.demo else ", ".join(dict.fromkeys(MODELS.values()))
     return [
@@ -1081,7 +1228,7 @@ async def list_connections(user: CurrentUser, request: Request) -> list[dict]:
             "Company documents",
             "Search your own files and past reports",
             st.demo or st.has_documents,
-            "Three invented documents" if st.demo else "Supabase",
+            f"{len(demo.DOCUMENTS)} invented documents" if st.demo else "Supabase",
             ["SUPABASE_URL", "SUPABASE_SERVICE_KEY", "OVH_KEY"],
         ),
         item(

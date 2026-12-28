@@ -16,6 +16,7 @@ from strategic_analyst.workspace.models import (
     Client,
     Commitment,
     Contact,
+    Decision,
     Draft,
     MemorySnapshot,
     Order,
@@ -63,6 +64,7 @@ async def seed(s: AsyncSession) -> None:
         crm_id="demo-1",
         summary="Ships glassware and kitchenware from Ningbo most weeks. Unhappy about late arrivals.",
         next_step="Send the proposal for a fixed weekly service",
+        updated_at=_ago(2),
         contacts=[
             Contact(name="Priya Raman", email="priya@tidewell.example", title="Operations lead", crm_id="p1")
         ],
@@ -78,6 +80,7 @@ async def seed(s: AsyncSession) -> None:
         crm_id="demo-2",
         summary="Trial of automatic booking intake: their order emails are read and checked before dispatch.",
         next_step="Review the first two weeks of the intake trial",
+        updated_at=_ago(5),
         contacts=[
             Contact(name="Jonas Brannock", email="jonas@brannockcycles.example", title="Owner", crm_id="p2")
         ],
@@ -93,11 +96,24 @@ async def seed(s: AsyncSession) -> None:
         crm_id="demo-3",
         summary="Comparing forwarders for chilled road loads from Denmark.",
         next_step="Answer their question about temperature records",
+        updated_at=_ago(3),
         contacts=[
             Contact(name="Dan Okoro", email="dan@oakmere.example", title="Transport planner", crm_id="p3")
         ],
     )
-    s.add_all([user, tidewell, brannock, oakmere])
+    selby = Client(
+        workspace_id=w,
+        name="Selby Row Lighting",
+        domain="selbyrow.example",
+        industry="Lighting wholesaler",
+        location="Antwerp, Belgium",
+        stage="active",
+        summary="Four or five part loads a month to shops in northern France.",
+        next_step="Agree volumes for the first quarter",
+        updated_at=_ago(26),
+        contacts=[Contact(name="Noor Verhaege", email="noor@selbyrow.example", title="Warehouse manager")],
+    )
+    s.add_all([user, tidewell, brannock, oakmere, selby])
     await s.flush()
 
     note = Activity(
@@ -120,23 +136,89 @@ async def seed(s: AsyncSession) -> None:
     s.add_all([note, report])
     await s.flush()
 
+    def said(client: Client, days: float, body: str, kind: str = "note") -> Activity:
+        return Activity(
+            workspace_id=w,
+            client_id=client.id,
+            kind=kind,
+            author=content.USER_NAME,
+            created_at=_ago(days),
+            body=body,
+        )
+
+    def decided(client: Client | None, days: int, statement: str, reason: str, review: int | None = None):
+        return Decision(
+            workspace_id=w,
+            client_id=client.id if client else None,
+            statement=statement,
+            reason=reason,
+            decided_by=content.USER_NAME,
+            decided_on=in_days(-days),
+            review_on=None if review is None else in_days(review),
+            created_at=_ago(days),
+            updated_at=_ago(days),
+        )
+
     s.add_all(
         [
-            Activity(
-                workspace_id=w,
-                client_id=brannock.id,
-                kind="note",
-                author=content.USER_NAME,
-                created_at=_ago(12),
-                body="Jonas agreed to a four-week trial of booking intake. He wants every held order explained.",
+            said(
+                selby, 26, "Noor expects the same volume in January and will confirm after their stock count."
             ),
-            Activity(
-                workspace_id=w,
-                client_id=oakmere.id,
-                kind="note",
-                author=content.USER_NAME,
-                created_at=_ago(3),
-                body="Dan asked whether we can share temperature records for each load.",
+            said(
+                tidewell,
+                19,
+                "Priya called about two late arrivals in one month and asked what we can change.",
+            ),
+            said(
+                brannock,
+                12,
+                "Jonas agreed to a four-week trial of booking intake. He wants every held order explained.",
+            ),
+            said(
+                oakmere,
+                10,
+                "Dan is comparing us with two other forwarders. He decides once he has our quote.",
+            ),
+            said(
+                brannock, 5, "Jonas asked for a short list of which orders were held in the trial, and why."
+            ),
+            said(oakmere, 3, "Dan asked whether we can share temperature records for each load."),
+            said(
+                tidewell,
+                2,
+                "Priya would like the fixed arrival day to be a Wednesday. They have most staff then.",
+            ),
+            decided(
+                None,
+                33,
+                "Ask regular clients to book by email, not by phone",
+                "A phone booking leaves nothing to check against when something goes wrong.",
+                review=-2,
+            ),
+            decided(
+                None,
+                19,
+                "Hold every order that fails a check until a person has looked",
+                "In our sample of 50 bookings, a rule would have caught five of the six errors before dispatch.",
+            ),
+            decided(
+                brannock,
+                12,
+                "Try booking intake with Brannock only, for four weeks",
+                "One client's emails will show whether it works before others depend on it.",
+                review=16,
+            ),
+            decided(
+                oakmere,
+                8,
+                "Use our current road partner for chilled loads from Denmark",
+                "One client's volume does not justify trailers of our own.",
+            ),
+            decided(
+                tidewell,
+                5,
+                "Do not offer Tidewell a discount for late arrivals",
+                "Price matters less to them than a fixed arrival day, and a discount leaves the cause in place.",
             ),
             Project(
                 workspace_id=w,
@@ -146,6 +228,7 @@ async def seed(s: AsyncSession) -> None:
                 goal="Replace per-shipment LCL with a reserved container and a fixed arrival day.",
                 next_step="Decide whether the volume supports it",
                 due_on=in_days(9),
+                updated_at=_ago(6),
             ),
             Project(
                 workspace_id=w,
@@ -155,6 +238,17 @@ async def seed(s: AsyncSession) -> None:
                 goal="Stop retyping booking emails, and catch errors before dispatch.",
                 next_step="Clear today's held orders",
                 due_on=in_days(16),
+                updated_at=_ago(5),
+            ),
+            Project(
+                workspace_id=w,
+                client_id=oakmere.id,
+                name="Chilled road service, Aalborg–Utrecht",
+                status="proposed",
+                goal="Weekly chilled loads, with a temperature file for each delivery.",
+                next_step="Confirm the temperature records, then send the quote",
+                due_on=in_days(4),
+                updated_at=_ago(8),
             ),
             Commitment(
                 workspace_id=w,
@@ -164,6 +258,7 @@ async def seed(s: AsyncSession) -> None:
                 due_on=in_days(3),
                 source_id=note.id,
                 quote="We will send a proposal for a fixed weekly service.",
+                updated_at=_ago(6),
             ),
             Commitment(
                 workspace_id=w,
@@ -171,6 +266,15 @@ async def seed(s: AsyncSession) -> None:
                 statement="Confirm whether temperature records can be shared",
                 owner="us",
                 due_on=in_days(-1),
+                updated_at=_ago(3),
+            ),
+            Commitment(
+                workspace_id=w,
+                client_id=brannock.id,
+                statement="Send the list of orders held in the trial",
+                owner="us",
+                due_on=in_days(2),
+                updated_at=_ago(5),
             ),
             Commitment(
                 workspace_id=w,
@@ -179,6 +283,16 @@ async def seed(s: AsyncSession) -> None:
                 owner="them",
                 owner_name="Jonas Brannock",
                 due_on=in_days(5),
+                updated_at=_ago(12),
+            ),
+            Commitment(
+                workspace_id=w,
+                client_id=tidewell.id,
+                statement="Send last quarter's shipment log to Priya",
+                owner="us",
+                due_on=in_days(-4),
+                status="done",
+                updated_at=_ago(5),
             ),
             Draft(
                 workspace_id=w,

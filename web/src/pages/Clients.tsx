@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { api, formatDate, STAGES, useAct, type Activity, type Client, type Commitment, type Contact, type Draft, type Project, type ReportRow, type Stage } from "../api";
+import { api, formatDate, STAGES, useAct, type Activity, type Client, type Commitment, type Contact, type Decision, type Draft, type Project, type ReportRow, type Stage } from "../api";
 import { Button, Dialog, Empty, Field, Loaded, PageHead, Problem, Tag } from "../ui";
 import { CommitmentList } from "./Commitments";
+import { DecisionList } from "./Decisions";
 import { ProjectTable } from "./Today";
 
 type Connection = { name: string; connected: boolean; detail: string };
@@ -137,6 +138,7 @@ type ClientDetail = Client & {
   activity: Activity[];
   commitments: Commitment[];
   projects: Project[];
+  decisions: Decision[];
   reports: ReportRow[];
   drafts: Draft[];
   crm_connected: boolean;
@@ -199,6 +201,12 @@ export function ClientPage() {
                 <h2 id="c-title">Commitments</h2>
                 {c.commitments.length ? <CommitmentList items={c.commitments} /> : <Empty>None open.</Empty>}
               </section>
+              {c.decisions.length > 0 && (
+                <section aria-labelledby="d-title">
+                  <h2 id="d-title">Decisions</h2>
+                  <DecisionList items={c.decisions} showClient={false} />
+                </section>
+              )}
               <section aria-labelledby="p-title">
                 <h2 id="p-title">People</h2>
                 <ul className="lines">

@@ -1,12 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
-import { api, daysUntil, dueLabel, formatDate, type Commitment, type Draft, type Order, type Project, type ReportRow, type RunRow } from "../api";
-import { Empty, Loaded, PageHead, Tag } from "../ui";
+import { api, daysUntil, dueLabel, formatDate, type Commitment, type Decision, type Draft, type Order, type Project, type ReportRow, type RunRow } from "../api";
+import { Button, Empty, Loaded, PageHead, Tag } from "../ui";
+import { AskForm, useAsk } from "./Ask";
 import { CommitmentList } from "./Commitments";
+import { DecisionList } from "./Decisions";
+
+/** From workspace/priorities.py, already in order. `waiting` means it is stopped until a person decides. */
+type Step = { by: string; what: string; title: string; why: string; link: string; waiting: boolean };
+type Risk = { client_name: string; client_id: string | null; level: "high" | "watch"; reasons: { text: string; link: string; high: boolean }[] };
+type Day = { date: string; items: { kind: string; text: string; link: string }[] };
 
 type TodayData = {
-  waiting_runs: (RunRow & { gate_kind: "plan" | "discoveries" | "report" })[];
+  next: Step[];
+  risks: Risk[];
+  calendar: Day[];
+  decisions: Decision[];
+  waiting_runs: RunRow[];
   active_runs: RunRow[];
   orders: Order[];
   drafts: Draft[];
@@ -18,104 +29,149 @@ type TodayData = {
 
 export const useToday = () => useQuery({ queryKey: ["today"], queryFn: () => api<TodayData>("/today"), refetchInterval: 10_000 });
 
-const GATE_ASK = {
-  plan: "Check the research plan",
-  discoveries: "Check the findings",
-  report: "Check the report",
+const greeting = () => {
+  const hour = new Date().getHours();
+  return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 };
 
-function Waiting({ to, what, title, why }: { to: string; what: string; title: string; why: ReactNode }) {
-  return (
-    <li>
-      <Link to={to} className="waiting">
-        <span className="what">{what}</span>
-        <span className="title">{title}</span>
-        <span className="why">{why}</span>
-      </Link>
-    </li>
-  );
+/** The day in two sentences: how much is waiting, and who needs attention first. */
+function summary(d: TodayData): string {
+  const waiting = d.next.filter((s) => s.waiting).length;
+  const late = d.due.filter((c) => c.owner === "us" && c.due_on && daysUntil(c.due_on) < 0).length;
+  const first = d.risks.find((r) => r.level === "high");
+  return [
+    waiting ? `${waiting} ${waiting === 1 ? "thing is" : "things are"} waiting for your decision${late ? `, and ${late === 1 ? "one promise is" : `${late} promises are`} late` : ""}.` : late ? `${late === 1 ? "One promise is" : `${late} promises are`} late.` : "Nothing is waiting for you.",
+    first ? `${first.client_name} needs attention first.` : "",
+  ].join(" ");
 }
 
-const orderReason = (order: Order) => {
-  if (order.status === "ready") return "All checks passed. Accept it to send it on.";
-  if (order.status === "delivery_failed") return order.delivery_note;
-  const [first, ...rest] = order.issues;
-  return first ? first.message + (rest.length ? ` And ${rest.length} more.` : "") : "";
-};
+const SHOWN = 6;
 
 export function Today({ name }: { name: string }) {
   const query = useToday();
+  const ask = useAsk();
+  const [all, setAll] = useState(false);
   return (
     <Loaded query={query}>
-      {(d) => {
-        const count = d.waiting_runs.length + d.orders.length + d.drafts.length + (d.suggested.length ? 1 : 0);
-        const overdue = d.due.filter((c) => c.due_on && daysUntil(c.due_on) < 0).length;
-        return (
-          <>
-            <PageHead
-              title={`Hello ${name.split(" ")[0]}`}
-              lede={
-                (count ? `${count} ${count === 1 ? "thing needs" : "things need"} a decision from you.` : "Nothing is waiting for you.") +
-                (overdue ? ` ${overdue} ${overdue === 1 ? "commitment is" : "commitments are"} overdue.` : "")
-              }
-            />
-            <div className="columns wide-left">
-              <section aria-labelledby="waiting-title">
-                <h2 id="waiting-title">Waiting for you</h2>
-                {count === 0 && <Empty>New orders, research to check, and email drafts will appear here.</Empty>}
-                <ul className="waiting-list">
-                  {d.waiting_runs.map((r) => (
-                    <Waiting key={r.id} to={`/research/${r.id}`} what="Research" title={GATE_ASK[r.gate_kind]} why={r.query} />
-                  ))}
-                  {d.orders.map((o) => (
-                    <Waiting key={o.id} to={`/orders/${o.id}`} what="Order" title={o.source_name} why={orderReason(o)} />
-                  ))}
-                  {d.drafts.map((x) => (
-                    <Waiting key={x.id} to={`/drafts/${x.id}`} what="Email" title={x.subject} why={`Draft to ${x.client_name}`} />
-                  ))}
-                  {d.suggested.length > 0 && (
-                    <Waiting
-                      to="/commitments"
-                      what="Commitments"
-                      title={`${d.suggested.length} found in your notes`}
-                      why={d.suggested.map((c) => c.statement).join("; ")}
-                    />
-                  )}
-                </ul>
-                {d.active_runs.map((r) => (
-                  <p key={r.id} className="running">
-                    <Tag tone="live">Researching</Tag> <Link to={`/research/${r.id}`}>{r.query}</Link>
-                  </p>
+      {(d) => (
+        <>
+          <PageHead title={`${greeting()}, ${name.split(" ")[0]}`} lede={summary(d)} />
+          <AskForm ask={ask} label="Ask about your clients, projects, decisions, or orders" />
+          <div className="columns wide-left">
+            <section aria-labelledby="next-title">
+              <h2 id="next-title">Do next</h2>
+              {d.next.length === 0 && <Empty>Nothing needs you right now. New orders, research to check, and promises coming due will appear here.</Empty>}
+              <ol className="next">
+                {(all ? d.next : d.next.slice(0, SHOWN)).map((s) => (
+                  <li key={s.link + s.title} className={s.waiting ? "waits" : undefined}>
+                    <Link to={s.link}>
+                      <span className="what">{s.what}</span>
+                      <span className="title">{s.title}</span>
+                      <span className="why">{s.why}</span>
+                    </Link>
+                  </li>
                 ))}
-              </section>
-              <section aria-labelledby="due-title">
-                <h2 id="due-title">Commitments due</h2>
-                {d.due.length ? <CommitmentList items={d.due} /> : <Empty>Nothing due in the next two weeks.</Empty>}
-              </section>
-            </div>
-            <section aria-labelledby="projects-title">
-              <h2 id="projects-title">Projects</h2>
-              {d.projects.length ? <ProjectTable items={d.projects} /> : <Empty>Add a project from a client's page.</Empty>}
-            </section>
-            <section aria-labelledby="reports-title">
-              <h2 id="reports-title">Recent reports</h2>
-              {d.reports.length ? (
-                <ul className="lines">
-                  {d.reports.map((r) => (
-                    <li key={r.id}>
-                      <Link to={`/reports/${r.id}`}>{r.title}</Link>
-                      <span className="aside">{formatDate(r.created_at)}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty>Reports you approve are kept here.</Empty>
+              </ol>
+              {d.next.length > SHOWN && (
+                <Button variant="quiet" onClick={() => setAll(!all)}>
+                  {all ? "Show fewer" : `Show ${d.next.length - SHOWN} more`}
+                </Button>
               )}
+              {d.next.length > 0 && (
+                <p className="hint">
+                  Sorted by the date each one starts to matter. For an order, that is a week before pickup. <span className="key">Yellow</span> means it cannot move until you decide.
+                </p>
+              )}
+              {d.active_runs.map((r) => (
+                <p key={r.id} className="running">
+                  <Tag tone="live">Researching</Tag> <Link to={`/research/${r.id}`}>{r.query}</Link>
+                </p>
+              ))}
             </section>
-          </>
-        );
-      }}
+            <section aria-labelledby="risks-title">
+              <h2 id="risks-title">At risk</h2>
+              {d.risks.length === 0 && <Empty>Nothing is late, held, or quiet.</Empty>}
+              <ul className="risks">
+                {d.risks.map((r) => (
+                  <li key={r.client_name}>
+                    <h3>
+                      {r.client_id ? <Link to={`/clients/${r.client_id}`}>{r.client_name}</Link> : r.client_name} <Tag tone={r.level === "high" ? "bad" : "neutral"}>{r.level === "high" ? "Act now" : "Watch"}</Tag>
+                    </h3>
+                    <ul>
+                      {r.reasons.map((x) => (
+                        <li key={x.text}>{x.link.startsWith("/clients") ? x.text : <Link to={x.link}>{x.text}</Link>}</li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+          <section aria-labelledby="calendar-title">
+            <h2 id="calendar-title">The next two weeks</h2>
+            <Calendar days={d.calendar} />
+          </section>
+          <div className="columns halves">
+            <section aria-labelledby="due-title">
+              <h2 id="due-title">Open commitments</h2>
+              {d.due.length ? <CommitmentList items={d.due} /> : <Empty>Nothing due in the next two weeks.</Empty>}
+            </section>
+            <section aria-labelledby="decisions-title">
+              <h2 id="decisions-title">Latest decisions</h2>
+              {d.decisions.length ? <DecisionList items={d.decisions} /> : <Empty>Decisions you record will show here with the reason.</Empty>}
+              <Link to="/decisions">All decisions</Link>
+            </section>
+          </div>
+          <section aria-labelledby="projects-title">
+            <h2 id="projects-title">Projects</h2>
+            {d.projects.length ? <ProjectTable items={d.projects} /> : <Empty>Add a project from a client's page.</Empty>}
+          </section>
+          <section aria-labelledby="reports-title">
+            <h2 id="reports-title">Recent reports</h2>
+            {d.reports.length ? (
+              <ul className="lines">
+                {d.reports.map((r) => (
+                  <li key={r.id}>
+                    <Link to={`/reports/${r.id}`}>{r.title}</Link>
+                    <span className="aside">{formatDate(r.created_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <Empty>Reports you approve are kept here.</Empty>
+            )}
+          </section>
+        </>
+      )}
     </Loaded>
+  );
+}
+
+const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
+const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+function Calendar({ days }: { days: Day[] }) {
+  const found = new Map(days.map((d) => [d.date, d.items]));
+  const start = new Date();
+  start.setHours(12, 0, 0, 0);
+  return (
+    <ol className="calendar">
+      {Array.from({ length: 14 }, (_, n) => {
+        const day = new Date(start);
+        day.setDate(start.getDate() + n);
+        const items = found.get(isoDay(day)) ?? [];
+        return (
+          <li key={n} className={[n === 0 ? "today" : "", items.length ? "" : "free"].join(" ").trim()}>
+            <time dateTime={isoDay(day)}>{n === 0 ? "Today" : `${weekday.format(day)} ${formatDate(isoDay(day))}`}</time>
+            {items.map((x) => (
+              <Link key={x.kind + x.text} to={x.link}>
+                <span className="meta">{x.kind}</span> {x.text}
+              </Link>
+            ))}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 

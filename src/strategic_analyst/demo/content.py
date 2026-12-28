@@ -18,6 +18,9 @@ QUESTION = (
     "Should we offer Tidewell Homeware a fixed weekly container instead of booking each shipment as LCL?"
 )
 
+# Nothing in the invented workspace covers this, so the Ask page can show what it does then.
+UNANSWERABLE = "What do we charge for storage in Hamburg?"
+
 NOTES = (
     "Tidewell Homeware ships from Ningbo to Rotterdam most weeks. On a call they raised late deliveries and "
     "asked for a fixed arrival day. Their warehouse holds about ten days of stock."
@@ -31,10 +34,15 @@ FORTNIGHTLY_BOX = 4_240  # 40-foot container 3,900 + consolidation handling 340
 DOC_LOG = "Tidewell shipment log, Q3"
 DOC_RATES = "Kestrel Quay rate card, Ningbo–Rotterdam"
 DOC_LATE = "Late delivery review, Q3"
+DOC_SAMPLE = "Booking error sample, 50 orders"
+DOC_INTERVIEWS = "Interviews with two operators"
 DOC_CALL = "Client record: Tidewell Homeware"
 
+# `days` is how long ago each one was last updated.
 DOCUMENTS: list[dict] = [
     {
+        "slug": "tidewell-shipment-log",
+        "days": 16,
         "title": DOC_LOG,
         "page": 2,
         "keywords": "tidewell volume weekly cbm shipment log steady fill container lcl",
@@ -43,6 +51,8 @@ DOCUMENTS: list[dict] = [
         + ". Billed at EUR 118 per cbm door to door.",
     },
     {
+        "slug": "rate-card-ningbo-rotterdam",
+        "days": 27,
         "title": DOC_RATES,
         "page": 1,
         "keywords": "rate card cost price option container 20-foot 40-foot consolidation handling",
@@ -51,11 +61,32 @@ DOCUMENTS: list[dict] = [
         "LCL: EUR 118 per cbm.",
     },
     {
+        "slug": "late-delivery-review",
+        "days": 9,
         "title": DOC_LATE,
         "page": 1,
         "keywords": "late delivery deliveries delay cause cut-off customs reason why",
         "content": "11 of 39 Tidewell shipments arrived after the promised date. Causes: missed the shared-container "
         "cut-off (8), customs document hold (2), port congestion (1).",
+    },
+    {
+        "slug": "booking-error-sample",
+        "days": 21,
+        "title": DOC_SAMPLE,
+        "page": 1,
+        "keywords": "booking bookings error errors sample mistyped reference wrong dispatch",
+        "content": "50 bookings from one fortnight, compared with what was dispatched. Six had an error found only "
+        "after dispatch: mistyped container number (3), missing customer reference (1), delivery date before "
+        "pickup (1), wrong goods description (1).",
+    },
+    {
+        "slug": "operator-interviews",
+        "days": 22,
+        "title": DOC_INTERVIEWS,
+        "page": 1,
+        "keywords": "operator operators interview interviews retyping retype minutes hours emails",
+        "content": "Two operators, interviewed separately. Both put retyping one booking email at about eight "
+        "minutes. About 60 arrive each week. Neither was timed, so this is an estimate.",
     },
 ]
 

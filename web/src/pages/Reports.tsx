@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { api, formatDate, type Block, type ReportRow } from "../api";
+import { agoLabel, api, formatDate, type Block, type ReportRow, type SourceLink } from "../api";
 import { Empty, Loaded, PageHead, ReportBody } from "../ui";
 
 export function Reports() {
@@ -53,7 +53,7 @@ export function Reports() {
 
 export function ReportPage() {
   const { id } = useParams();
-  const query = useQuery({ queryKey: ["report", id], queryFn: () => api<ReportRow & { blocks: Block[] }>(`/reports/${id}`) });
+  const query = useQuery({ queryKey: ["report", id], queryFn: () => api<ReportRow & { blocks: Block[]; sources: SourceLink[] }>(`/reports/${id}`) });
   return (
     <Loaded query={query}>
       {(r) => (
@@ -69,7 +69,38 @@ export function ReportPage() {
               Download PDF
             </a>
           </PageHead>
-          <ReportBody blocks={r.blocks} />
+          <div className="columns report-page">
+            <ReportBody blocks={r.blocks} />
+            {r.sources.length > 0 && (
+              <aside aria-labelledby="sources-title">
+                <h2 id="sources-title">Sources</h2>
+                <ol className="sources">
+                  {r.sources.map((s, i) => (
+                    <li key={s.name} id={`source-${i + 1}`}>
+                      <span className="number">{i + 1}</span>
+                      <div>
+                        <p className="title">
+                          {!s.href ? (
+                            s.name
+                          ) : s.href.startsWith("http") ? (
+                            <a href={s.href} target="_blank" rel="noreferrer">
+                              {s.name}
+                            </a>
+                          ) : (
+                            <Link to={s.href}>{s.name}</Link>
+                          )}
+                        </p>
+                        <p className="meta">
+                          {s.kind}
+                          {s.updated_at && `, updated ${agoLabel(s.updated_at)}`}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </aside>
+            )}
+          </div>
         </>
       )}
     </Loaded>

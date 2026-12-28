@@ -27,11 +27,31 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;
 }
 
-/** Renders children once the query has data; otherwise a quiet loading line or the error. */
+/** Grey lines where text will be. They stay hidden for a moment, so a fast answer does not flicker. */
+export function Placeholder({ label }: { label: string }) {
+  return (
+    <div className="skeleton" role="status">
+      <span className="visually-hidden">{label}</span>
+      <i />
+      <i />
+      <i />
+    </div>
+  );
+}
+
+/** Renders children once the query has data; otherwise a placeholder, or the error with a way to retry. */
 export function Loaded<T>({ query, children }: { query: UseQueryResult<T>; children: (data: T) => ReactNode }) {
   if (query.data !== undefined) return <>{children(query.data)}</>;
-  if (query.error) return <Problem error={query.error} />;
-  return <p className="loading" role="status">Loading</p>;
+  if (query.error)
+    return (
+      <div className="failed">
+        <Problem error={query.error} />
+        <Button busy={query.isFetching} onClick={() => void query.refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
+  return <Placeholder label="Loading" />;
 }
 
 export function PageHead({ title, lede, children }: { title: ReactNode; lede?: ReactNode; children?: ReactNode }) {
@@ -99,6 +119,13 @@ function Node({ node: n }: { node: Block }): ReactNode {
     case "quote":
       return <blockquote>{inline(n.children)}</blockquote>;
     case "link":
+      // A citation, linked by the server to its place in the source list beside the text.
+      if (n.href.startsWith("#"))
+        return (
+          <a className="cite" href={n.href} aria-label={`Source ${n.href.replace("#source-", "")}`}>
+            {inline(n.children)}
+          </a>
+        );
       return n.href ? (
         <a href={n.href} target="_blank" rel="noreferrer">
           {inline(n.children)}

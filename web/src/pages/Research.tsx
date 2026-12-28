@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
+  agoLabel,
   api,
   formatDate,
   formatTime,
@@ -12,6 +13,7 @@ import {
   type RunRow,
   type RunStatus,
   type Source,
+  type SourceLink,
   type Task,
 } from "../api";
 import { Button, Empty, Field, Loaded, PageHead, Problem, ReportBody, Tag } from "../ui";
@@ -36,7 +38,7 @@ export function Research() {
   const query = useQuery({ queryKey: ["runs"], queryFn: () => api<RunsData>("/runs"), refetchInterval: 5000 });
   return (
     <>
-      <PageHead title="Research" lede="Ask a question. You check the plan, the findings, and the report before anything is saved." />
+      <PageHead title="Research" lede="For questions your records cannot answer alone. Agents look into it, and you check the plan, the findings, and the report before anything is saved." />
       <Loaded query={query}>
         {(d) => (
           <>
@@ -67,7 +69,7 @@ function NewRun({ demoQuestion }: { demoQuestion: string | null }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const clients = useQuery({ queryKey: ["clients"], queryFn: () => api<Client[]>("/clients") });
-  const [question, setQuestion] = useState(demoQuestion ?? "");
+  const [question, setQuestion] = useState(demoQuestion ?? params.get("q") ?? "");
   const [client, setClient] = useState(params.get("client") ?? "");
   const start = useAct(
     () => api<{ id: string }>("/runs", "POST", { query: question, client_id: client || null }),
@@ -214,7 +216,7 @@ export function RunPage() {
 
 export type Answer = { type: "accept" | "respond" | "edit" | "ignore"; text?: string; tasks?: Task[]; sections?: Record<string, { content: string }> };
 
-export function GatePanel({ run, gate }: { run: { id: string }; gate: Gate }) {
+export function GatePanel({ run, gate }: { run: { id: string; sources?: SourceLink[] }; gate: Gate }) {
   const answer = useAct((body: Answer) => api(`/runs/${run.id}/answer`, "POST", body));
   const [text, setText] = useState("");
   const send = (body: Answer) => answer.mutate(body);
@@ -227,7 +229,7 @@ export function GatePanel({ run, gate }: { run: { id: string }; gate: Gate }) {
   return (
     <div className="panel gate">
       {gate.kind === "plan" && <PlanGate gate={gate} send={send} busy={answer.isPending} />}
-      {gate.kind === "discoveries" && <FindingsGate gate={gate} send={send} busy={answer.isPending} suggest={setText} />}
+      {gate.kind === "discoveries" && <FindingsGate gate={gate} sources={run.sources ?? []} send={send} busy={answer.isPending} suggest={setText} />}
       {gate.kind === "report" && <ReportGate gate={gate} send={send} busy={answer.isPending} />}
       <form
         className="respond"
@@ -303,7 +305,41 @@ function PlanGate({ gate, send, busy }: { gate: Extract<Gate, { kind: "plan" }>;
 
 const CONFIDENCE = { high: "good", medium: "neutral", low: "bad" } as const;
 
-function FindingsGate({ gate, send, busy, suggest }: { gate: Extract<Gate, { kind: "discoveries" }>; send: Send; busy: boolean; suggest: (text: string) => void }) {
+/** Each source by name, linked to the record, document, or page it stands for. */
+export function SourceNames({ names, sources }: { names: string[]; sources: SourceLink[] }) {
+  if (names.length === 0) return <p className="meta">No source was named.</p>;
+  return (
+    <ul className="source-names">
+      {names.map((name) => {
+        const s = sources.find((x) => x.name === name);
+        const outside = s?.href.startsWith("http");
+        return (
+          <li key={name}>
+            {!s?.href ? (
+              name
+            ) : outside ? (
+              <a href={s.href} target="_blank" rel="noreferrer">
+                {name}
+              </a>
+            ) : (
+              <Link to={s.href} target="_blank">
+                {name}
+              </Link>
+            )}
+            {s && (
+              <span className="meta">
+                {s.kind}
+                {s.updated_at && `, updated ${agoLabel(s.updated_at)}`}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function FindingsGate({ gate, sources, send, busy, suggest }: { gate: Extract<Gate, { kind: "discoveries" }>; sources: SourceLink[]; send: Send; busy: boolean; suggest: (text: string) => void }) {
   const { summary, key_discoveries, open_questions, intelligent_follow_ups } = gate.discoveries;
   return (
     <>
@@ -328,7 +364,8 @@ function FindingsGate({ gate, send, busy, suggest }: { gate: Extract<Gate, { kin
               <li key={e}>{e}</li>
             ))}
           </ul>
-          <p className="meta">Sources: {f.sources.join("; ") || "none"}</p>
+          <h4>Sources</h4>
+          <SourceNames names={f.sources} sources={sources} />
           {f.gaps && <p className="meta">Not known: {f.gaps}</p>}
         </details>
       ))}

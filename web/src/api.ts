@@ -49,6 +49,35 @@ export type Project = {
   due_on: string | null;
 };
 
+export type Decision = {
+  id: string;
+  client_id: string | null;
+  client_name: string;
+  statement: string;
+  reason: string;
+  decided_by: string;
+  decided_on: string;
+  review_on: string | null;
+  status: "standing" | "replaced";
+};
+
+/** Where an answer or a report got something. `href` is empty when there is nothing to open. */
+export type SourceLink = { name: string; kind: string; href: string; updated_at: string | null };
+
+export type RecordKind = "client" | "project" | "decision" | "commitment" | "note" | "order" | "report" | "document";
+export type QuestionRow = { id: string; question: string; author: string; created_at: string };
+export type Answered = QuestionRow & {
+  found: boolean;
+  answer: string;
+  points: { text: string; sources: number[] }[];
+  missing: string;
+  unsupported: number;
+  note: string;
+  read: number;
+  of: number;
+  sources: { kind: RecordKind; id: string; title: string; text: string; link: string; client: string; updated_at: string | null; changed: boolean }[];
+};
+
 export type ReportRow = {
   id: string;
   client_id: string | null;
@@ -136,7 +165,7 @@ export type Gate =
   | { kind: "report"; title: string; blocks: Block[]; report_sections: Record<string, Section> };
 
 export type RunEvent = { id: number; kind: "step" | "person" | "error"; title: string; detail: string; created_at: string };
-export type Run = RunRow & { gate: Gate | null; events: RunEvent[] };
+export type Run = RunRow & { gate: Gate | null; events: RunEvent[]; sources?: SourceLink[] };
 
 /** Report content, already parsed by the server (reports/blocks.py). */
 export type Block =
@@ -216,4 +245,16 @@ export function dueLabel(isoDate: string | null): string {
   if (days === 0) return "Due today";
   if (days === 1) return "Due tomorrow";
   return days < 7 ? `Due in ${days} days` : `Due ${formatDate(isoDate)}`;
+}
+
+/** "today", "yesterday", "9 days ago", or a date once it is a while back. */
+export function agoLabel(iso: string): string {
+  const then = new Date(iso);
+  then.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.round((today.getTime() - then.getTime()) / 86_400_000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  return days <= 60 ? `${days} days ago` : `on ${formatDate(iso)}`;
 }

@@ -53,6 +53,8 @@ src/strategic_analyst/
   integrations/            ← crm.py, order_webhook.py, mail.py, apps.py (MCP)
   reports/                 ← blocks.py (Markdown → plain data), pdf.py, template.typ, fonts/
   workspace/               ← models.py, db.py, briefs.py (client summary given to agents)
+                             priorities.py (home screen: next steps, risks, calendar; rules, no model)
+                             ask.py (questions about the workspace's records), links.py (source name → page)
   server/                  ← app.py, auth.py, routes.py, gates.py (reviews), runs.py (drives the graph for the dashboard)
   studio/                  ← a second, local server that shows every step of the graph live
                              board.py (the steps), watch.py (graph events), service.py (runs), records.py, app.py
@@ -408,6 +410,7 @@ async with AsyncPostgresSaver.from_conn_string(os.getenv("SUPABASE_DB_URL")) as 
 - Structured outputs use `get_llm(role).with_structured_output(PydanticModel)`. `OVHChat` in `llm.py` handles the ways these models break JSON, so do not build `ChatOpenAI` directly.
 - Give the utility model one job per call and a fixed set of fields. With an open list of fields, or two jobs at once, it returned empty lists or never stopped.
 - Text from outside the company can steer a model. Never rely on a prompt to prevent it: detect it in a separate call and make a person look (`intake/extract.py`).
+- Answers on the Ask page name the records behind each point as whole numbers, and `ask.py` drops points that name none. Asked for labels as text, the model wrote descriptions instead.
 - Report arithmetic goes through `subgraphs/report/figures.py`. Writers use its results and never calculate.
 - Research agents run at the same time and cannot see each other's answers. Each gets the other tasks' questions, so "the revenue from T1" can be worked out again.
 - Prompts that compare options include `COMPARING_OPTIONS`. An assumption the planner writes into a question is trusted by every later step.

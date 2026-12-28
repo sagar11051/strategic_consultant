@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
 import "@fontsource/barlow/400.css";
 import "@fontsource/barlow/500.css";
 import "@fontsource/barlow/600.css";
@@ -12,10 +12,13 @@ import "@fontsource/libertinus-serif/700.css";
 import "./styles.css";
 import { api, ApiError, useAct, type Session } from "./api";
 import { Loaded } from "./ui";
+import { AnswerPage, Ask } from "./pages/Ask";
 import { ClientPage, Clients } from "./pages/Clients";
 import { Commitments } from "./pages/Commitments";
 import { Connections } from "./pages/Connections";
 import { Context } from "./pages/Context";
+import { Decisions } from "./pages/Decisions";
+import { DocumentPage } from "./pages/Document";
 import { Drafts } from "./pages/Drafts";
 import { Login } from "./pages/Login";
 import { Orders } from "./pages/Orders";
@@ -38,6 +41,27 @@ function App() {
   );
 }
 
+type MenuItem = [to: string, label: string, waiting?: number];
+
+function Menu({ items, last = false }: { items: MenuItem[]; last?: boolean }) {
+  return (
+    <ul className={last ? "setup" : "group"}>
+      {items.map(([to, label, count]) => (
+        <li key={to}>
+          <NavLink to={to} end={to === "/"}>
+            {label}
+            {!!count && (
+              <span className="count" aria-label={`${count} waiting for you`}>
+                {count}
+              </span>
+            )}
+          </NavLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boolean }) {
   const today = useToday();
   const { pathname } = useLocation();
@@ -53,17 +77,22 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
     research: today.data.waiting_runs.length,
     drafts: today.data.drafts.length,
     commitments: today.data.suggested.length,
+    decisions: today.data.next.filter((s) => s.what === "Decision").length,
   };
-  const links: [to: string, label: string, waiting?: number][] = [
+  const know: MenuItem[] = [
     ["/", "Today"],
+    ["/ask", "Ask"],
+    ["/research", "Research", waiting?.research],
+    ["/reports", "Reports"],
+  ];
+  const work: MenuItem[] = [
     ["/orders", "Orders", waiting?.orders],
     ["/clients", "Clients"],
     ["/commitments", "Commitments", waiting?.commitments],
-    ["/research", "Research", waiting?.research],
-    ["/reports", "Reports"],
+    ["/decisions", "Decisions", waiting?.decisions],
     ["/drafts", "Emails", waiting?.drafts],
   ];
-  const setup: [to: string, label: string][] = [
+  const setup: MenuItem[] = [
     ["/context", "What it knows"],
     ["/connections", "Connections"],
   ];
@@ -74,27 +103,9 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
       </a>
       <nav className="rail" aria-label="Main">
         <p className="company">{user.company}</p>
-        <ul>
-          {links.map(([to, label, count]) => (
-            <li key={to}>
-              <NavLink to={to} end={to === "/"}>
-                {label}
-                {!!count && (
-                  <span className="count" aria-label={`${count} waiting for you`}>
-                    {count}
-                  </span>
-                )}
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-        <ul className="setup">
-          {setup.map(([to, label]) => (
-            <li key={to}>
-              <NavLink to={to}>{label}</NavLink>
-            </li>
-          ))}
-        </ul>
+        <Menu items={know} />
+        <Menu items={work} />
+        <Menu items={setup} last />
         <div className="who">
           <p>{user.name}</p>
           <button type="button" onClick={() => signOut.mutate()}>
@@ -105,15 +116,20 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
       <main id="main">
         {demo && (
           <p className="demo-note">
-            Demo workspace. Every company and figure is invented, and the AI replies are scripted.
+            <strong>Sample data</strong> Every company, person, and figure here is invented, and the AI replies are scripted.{" "}
+            <Link to="/connections">What is simulated</Link>
           </p>
         )}
         <Routes>
           <Route path="/" element={<Today name={user.name} />} />
+          <Route path="/ask" element={<Ask />} />
+          <Route path="/ask/:id" element={<AnswerPage />} />
           <Route path="/orders/:id?" element={<Orders />} />
           <Route path="/clients" element={<Clients />} />
           <Route path="/clients/:id" element={<ClientPage />} />
           <Route path="/commitments" element={<Commitments />} />
+          <Route path="/decisions" element={<Decisions />} />
+          <Route path="/documents/:slug" element={<DocumentPage />} />
           <Route path="/research" element={<Research />} />
           <Route path="/research/:id" element={<RunPage />} />
           <Route path="/reports" element={<Reports />} />

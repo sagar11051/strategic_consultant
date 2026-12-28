@@ -1,8 +1,8 @@
 # Strategic Consultant
 
-A workspace for logistics and other B2B teams whose work still runs on email. It reads booking emails into checked orders, keeps track of clients and promises, and researches business questions with a team of AI agents. A person approves everything before it leaves.
+A workspace for logistics and other B2B teams whose work still runs on email. It says what needs attention first, answers questions from the company's own records, reads booking emails into checked orders, and researches bigger questions with a team of AI agents. A person approves everything before it leaves.
 
-![A booking email is held because its container number has a wrong check digit. The operator corrects it, checks again, and sends the order on.](docs/media/order-intake.gif)
+![The home screen: next steps in order, clients at risk with the reasons, and what is due in the next two weeks](docs/media/today.png)
 
 It sits beside the CRM and transport system a company already has. It does not replace them.
 
@@ -12,7 +12,25 @@ It sits beside the CRM and transport system a company already has. It does not r
 
 ## What it does
 
+### Says what to do next
+
+The home screen puts the day in order: what is late, what is stopped until you decide, and what comes due. Clients at risk are listed with the reasons, such as an overdue promise, an order held close to pickup, or three weeks without contact.
+
+Plain rules do the ranking, not a model, so the same records always give the same order. Yellow always means the same thing: a person needs to look.
+
+### Answers from your own records
+
+![An answer about projects at risk. Each statement has a number that leads to the record it came from, and each record shows when it was last updated.](docs/media/ask.png)
+
+Ask about clients, projects, decisions, promises, or orders. Each statement in the answer links to the record behind it, with the date that record was last updated.
+
+- **No source, no statement.** Anything the model cannot tie to a record is dropped before you see it.
+- **It says when it does not know.** If the records do not cover the question, there is no answer to read.
+- **Old answers stay honest.** If a record changes later, the answer says so and offers to ask again.
+
 ### Turns booking emails into checked orders
+
+![A booking email is held because its container number has a wrong check digit. The operator corrects it, checks again, and sends the order on.](docs/media/order-intake.gif)
 
 Paste an email, or upload the `.eml` or PDF. A model reads out the fields, and then fixed rules check them. Anything doubtful waits for an operator, with the reason and the original words side by side.
 
@@ -69,7 +87,7 @@ flowchart TB
 ```
 
 - **Each question has its own permissions.** A question you marked "company documents only" has no tool that can reach the web.
-- **Sources are kept.** Findings list their evidence, and citations to sources that were never found are removed.
+- **Sources are kept.** Every finding and report links to the documents, records, and web pages behind it. Citations to sources that were never found are removed.
 - **The sums are done by code.** The model says what to calculate, using only numbers from the findings. If the reviewer still disputes a claim after one correction, you see that before you approve.
 - **It remembers.** Say "three questions at most" once, and the next plan has three. You can read, edit, and roll back everything it remembers.
 
@@ -105,18 +123,14 @@ Approved reports are typeset as a PDF with a cover, tables, and numbered sources
 
 [Open the sample PDF](docs/media/sample-report.pdf)
 
-### Keeps the day in one place
-
-![The Today page: orders and emails waiting for a decision, commitments due, and projects](docs/media/today.png)
-
-- **Today** lists what is waiting for you, what is due, and which projects are moving.
-- **Clients** come from your CRM or are added by hand, with their stage, next step, people, and history.
-- **Commitments** are found in your meeting notes, quoted, and added only when you confirm them.
-- **Emails** are drafted from the client's record or a report. You edit and approve before sending.
+### Keeps clients, promises, and decisions together
 
 ![A client page: promises found in a note wait to be confirmed, each with the sentence it came from](docs/media/client.png)
 
-Yellow always means the same thing: a person needs to look.
+- **Clients** come from your CRM or are added by hand, with their stage, next step, people, and history.
+- **Commitments** are found in your meeting notes, quoted, and added only when you confirm them.
+- **Decisions** are kept with the reason, who made them, and when to look at them again.
+- **Emails** are drafted from the client's record or a report. You edit and approve before sending.
 
 ## What it connects to
 
@@ -144,10 +158,13 @@ Each connection is optional. Without one, that part of the workspace stays off.
 flowchart TB
     browser["Dashboard<br/>React, TypeScript"] --> api["API and sign-in<br/>FastAPI"]
     api --> agents["Research agents<br/>LangGraph"]
+    api --> ask["Ask<br/>model + source check"]
     api --> intake["Order intake<br/>model + fixed rules"]
     api --> pdf["PDF reports<br/>Typst"]
     api --> db[("Workspace data<br/>Postgres or SQLite")]
     agents --> db
+    ask --> db
+    ask --> models
     agents --> models["Models<br/>OVHcloud AI Endpoints"]
     intake --> models
     agents --> search["Documents, web,<br/>client records, MCP apps"]
@@ -180,7 +197,7 @@ uv run strategic-consultant demo
 
 Open http://127.0.0.1:8000. The demo uses a temporary database and sends nothing anywhere.
 
-Things to try: fix the held booking under **Orders**, plan the question under **Research**, or save a note such as "We will send a quote by Friday" on a client's page.
+Things to try: ask which projects are at risk under **Ask**, fix the held booking under **Orders**, plan the question under **Research**, or save a note such as "We will send a quote by Friday" on a client's page.
 
 ## Watch the agents in the studio
 
@@ -223,5 +240,6 @@ This is a working demo and a starting point for a pilot. It has not been used in
 
 - **Booking emails** were tested with live models on invented emails only. In 64 readings of 16 emails, 471 of 472 fields came out right, and the one mistake was flagged. In 72 readings of 9 emails with a hidden instruction, the model obeyed 62 times, and all 72 were held for a person. Real emails will be messier, so a pilot should start by measuring a company's own.
 - **Research** was tested with live models on two invented clients. In 24 runs of one question, 23 recommended the option that earns more. A run takes about two minutes of work. Small slips remain in side figures: the break-even volume differed between runs. Read a report before you send it.
+- **Ask** was tested with the live model on the invented company: 14 questions, each asked twice. 26 of the 28 answers used the records they should have, and the other two left out the latest note. It gave no answer to the three questions the records do not cover. An answer takes about six seconds. It can still misread a note, so open the source before you act on it.
 - **Connections** to HubSpot, SMTP, and the order webhook are tested against stand-ins, not live accounts. Supabase document search and Tavily web search have not been tested live in this version.
 - It runs as one server process, which suits a small team.

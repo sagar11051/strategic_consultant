@@ -100,19 +100,26 @@ async def test_one_workspace_cannot_see_or_change_another(app, api, monkeypatch)
     report = (await api.get("/api/reports")).json()[0]
     commitment = (await api.get("/api/commitments")).json()[0]
     project = (await api.get("/api/projects")).json()[0]
+    decision = (await api.get("/api/decisions")).json()[0]
+    asked = (await api.post("/api/ask", json={"question": "What is late?"})).json()["id"]
     run_id = (await api.post("/api/runs", json={"query": "anything at all"})).json()["id"]
     await app.state.runs.wait(run_id)
 
     await add_user()
     # The demo swaps in its own question and client, so check the path real users take.
-    monkeypatch.setattr("strategic_analyst.server.routes.get_settings", lambda: Settings())
+    for module in ("server.routes", "workspace.ask"):
+        monkeypatch.setattr(f"strategic_analyst.{module}.get_settings", lambda: Settings())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as other:
         await other.post("/api/login", json={"email": "sam@other.example", "password": PASSWORD})
-        for path in ("clients", "projects", "commitments", "reports", "drafts"):
+        for path in ("clients", "projects", "commitments", "decisions", "reports", "drafts"):
             assert (await other.get(f"/api/{path}")).json() == [], path
         assert (await other.get("/api/orders")).json()["orders"] == []
         assert (await other.get("/api/runs")).json()["runs"] == []
         assert "Mara" not in (await other.get("/api/context")).text
+        nothing = (await other.get("/api/ask")).json()
+        assert (nothing["scope"], nothing["recent"], nothing["examples"]) == ([], [], [])
+        home = (await other.get("/api/today")).json()
+        assert not any(home.values()), home
 
         c, o, d, r = client["id"], order["id"], draft["id"], report["id"]
         attempts = [
@@ -125,6 +132,10 @@ async def test_one_workspace_cannot_see_or_change_another(app, api, monkeypatch)
             ("PATCH", f"projects/{project['id']}", {"status": "done"}),
             ("POST", "commitments", {"client_id": c, "statement": "X"}),
             ("PATCH", f"commitments/{commitment['id']}", {"status": "done"}),
+            ("POST", "decisions", {"client_id": c, "statement": "X"}),
+            ("PATCH", f"decisions/{decision['id']}", {"status": "replaced"}),
+            ("GET", f"ask/{asked}", None),
+            ("GET", "documents/tidewell-shipment-log", None),
             ("POST", "drafts", {"client_id": c, "goal": "say hello"}),
             ("PATCH", f"drafts/{d}", {"body": "X"}),
             ("POST", f"drafts/{d}/approve", None),

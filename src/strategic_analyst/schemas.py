@@ -296,6 +296,22 @@ class ExtractedCommitments(BaseModel):
     commitments: list[ExtractedCommitment]
 
 
+class AnswerPoint(BaseModel):
+    text: str = Field(description="One fact, in one sentence")
+    # Whole numbers, because asked for labels as text the model wrote a description of each record instead.
+    records: list[int] = Field(description="The numbers of the records that state it: 3 for record R3")
+
+
+class WorkspaceAnswer(BaseModel):
+    """An answer from the workspace's own records."""
+
+    answer: str = Field(description="The direct answer in one or two sentences, or empty if there is none")
+    points: list[AnswerPoint] = Field(
+        description="One to six separate facts behind it. Empty if there is none"
+    )
+    missing: str = Field(description="What the question asks that the records do not say, or empty")
+
+
 class EmailDraft(BaseModel):
     subject: str = Field(description="Subject line, under 70 characters")
     body: str = Field(description="Plain-text email body, including greeting and sign-off")

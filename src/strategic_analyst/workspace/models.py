@@ -1,4 +1,4 @@
-"""Workspace data: clients, projects, commitments, runs, reports, drafts, orders."""
+"""Workspace data: clients, projects, decisions, commitments, runs, reports, drafts, orders, questions."""
 
 from __future__ import annotations
 
@@ -148,6 +148,39 @@ class Commitment(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
 
     client: Mapped[Client | None] = relationship(lazy="joined")
+
+
+class Decision(Base):
+    """What was decided, by whom, and why, so nobody has to remember."""
+
+    __tablename__ = "decisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey(Workspace.id), index=True)
+    client_id: Mapped[str | None] = mapped_column(ForeignKey(Client.id, ondelete="CASCADE"), index=True)
+    statement: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    decided_by: Mapped[str] = mapped_column(String(200), default="")
+    decided_on: Mapped[date]
+    review_on: Mapped[date | None]
+    status: Mapped[str] = mapped_column(String(20), default="standing")  # standing | replaced
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+    client: Mapped[Client | None] = relationship(lazy="joined")
+
+
+class Question(Base):
+    """A question about the workspace's own records, with the answer as it was given."""
+
+    __tablename__ = "questions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey(Workspace.id), index=True)
+    author: Mapped[str] = mapped_column(String(200), default="")
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[dict[str, Any]] = mapped_column(default=dict)  # workspace/ask.py
+    created_at: Mapped[datetime] = mapped_column(default=now)
 
 
 class Run(Base):

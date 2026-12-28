@@ -1,7 +1,7 @@
 /* The studio. Colours and type come from ../styles.css, and yellow still only means "waiting for you". */
 
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; padding: 0.7rem clamp(1rem, 3vw, 2rem); background: var(--paper); border-bottom: 1px solid var(--line); }
-.brand { font: 600 1.15rem/1.2 var(--narrow); }
+.brand { font: 600 1.15rem/1.2 var(--sans); }
 .top nav { display: flex; gap: 0.25rem; margin-right: auto; }
 .top nav a { padding: 0.3rem 0.75rem; border-radius: 4px; color: var(--soft); text-decoration: none; }
 .top nav a:hover { color: var(--ink); background: var(--ground); }
@@ -21,24 +21,24 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 /* ── Board ────────────────────────────────────────────────────────────────
    Drawn like the panel in a signal box: the line lights up as the work moves along it. */
 
-.board { padding: 1rem 1.5rem 1.25rem; overflow-x: auto; background: var(--ink); border-radius: 6px; color: #fff; scrollbar-color: #3a5663 transparent; }
+.board { padding: 1rem 1.5rem 1.25rem; overflow-x: auto; background: var(--ink); border-radius: 6px; color: #fff; scrollbar-color: #47577f transparent; }
 .board-inner { position: relative; }
 .board svg { position: absolute; inset: 0; }
-.track, .loop { fill: none; stroke: #2f4a57; stroke-width: 3; transition: stroke 0.4s; }
+.track, .loop { fill: none; stroke: #33415f; stroke-width: 3; transition: stroke 0.4s; }
 .track.thin { stroke-width: 2; }
-.track.past { stroke: #86b4c2; }
-.track.now { stroke: #7fd0e6; stroke-dasharray: 8 7; animation: move 0.7s linear infinite; }
+.track.past { stroke: #8fa8e8; }
+.track.now { stroke: #8fb4ff; stroke-dasharray: 8 7; animation: move 0.7s linear infinite; }
 .loop { stroke-width: 1.5; }
-.loop.past { stroke: #86b4c2; }
-.tip.idle { fill: #2f4a57; }
-.tip.past { fill: #86b4c2; }
+.loop.past { stroke: #8fa8e8; }
+.tip.idle { fill: #33415f; }
+.tip.past { fill: #8fa8e8; }
 @keyframes move { to { stroke-dashoffset: -15; } }
 
-.lane-title { position: absolute; left: 0; display: flex; align-items: center; color: #a9bfc6; font: 600 1.05rem var(--narrow); }
-.node, .unit { position: absolute; border: 1.5px solid #3a5663; border-radius: 4px; background: var(--ink); color: #a9bfc6; font: inherit; cursor: pointer; transition: background 0.3s, border-color 0.3s, color 0.3s; }
+.lane-title { position: absolute; left: 0; display: flex; align-items: center; color: #aab6d3; font: 600 0.92rem var(--sans); }
+.node, .unit { position: absolute; border: 1.5px solid #47577f; border-radius: 4px; background: var(--ink); color: #aab6d3; font: inherit; cursor: pointer; transition: background 0.3s, border-color 0.3s, color 0.3s; }
 .node { display: grid; align-content: center; justify-items: start; padding: 0 0.7rem; text-align: left; }
 .node.team::before { content: ""; position: absolute; inset: -5px 4px auto; height: 4px; border: 1.5px solid; border-color: inherit; border-bottom: 0; border-radius: 4px 4px 0 0; }
-.node-label { max-width: 100%; overflow: hidden; font: 600 1rem/1.25 var(--narrow); white-space: nowrap; text-overflow: ellipsis; }
+.node-label { max-width: 100%; overflow: hidden; font: 600 1rem/1.25 var(--sans); white-space: nowrap; text-overflow: ellipsis; }
 .node-note { min-height: 0; font-size: 0.82rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .node-note:empty { display: none; }
 .node:hover, .unit:not(:disabled):hover { border-color: #fff; }
@@ -48,17 +48,17 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .unit:disabled { cursor: default; opacity: 0.6; }
 .unit sup { font-size: 0.66rem; font-weight: 500; line-height: 1; }
 .unit:has(sup) { grid-auto-flow: column; gap: 0.2rem; }
-:is(.node, .unit).s-done { background: #1f3d4a; border-color: #86b4c2; color: #fff; }
-:is(.node, .unit).s-running { background: var(--sea); border-color: #7fd0e6; color: #fff; }
+:is(.node, .unit).s-done { background: #22325c; border-color: #8fa8e8; color: #fff; }
+:is(.node, .unit).s-running { background: var(--blue); border-color: #8fb4ff; color: #fff; }
 .node.s-running { animation: glow 1.6s ease-in-out infinite; }
 :is(.node, .unit).s-waiting { background: var(--signal); border-color: var(--signal); color: var(--ink); }
 :is(.node, .unit).s-failed { background: var(--bad); border-color: #ff9d92; color: #fff; }
 :is(.node, .unit).s-stopped { border-style: dashed; border-color: #fff; color: #fff; }
-.s-done .node-note { color: #b9d2da; }
-@keyframes glow { 50% { box-shadow: 0 0 0 5px rgb(127 208 230 / 0.28); } }
+.s-done .node-note { color: #c3cff0; }
+@keyframes glow { 50% { box-shadow: 0 0 0 5px rgb(143 180 255 / 0.28); } }
 
 .replay { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.6rem; }
-.replay input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; accent-color: var(--sea); }
+.replay input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; accent-color: var(--blue); }
 
 .tabs { display: flex; gap: 0.25rem; margin: 1.25rem 0 1.5rem; border-bottom: 1px solid var(--line); }
 .tabs button { margin-bottom: -1px; padding: 0.5rem 1rem; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--soft); font: 500 1.05rem var(--sans); cursor: pointer; }
@@ -90,12 +90,12 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .split.state { grid-template-columns: 17rem minmax(0, 1fr); }
 .steps-list { max-height: 40rem; overflow-y: auto; margin-top: 0.75rem; }
 .steps-list button { display: grid; gap: 0.1rem; width: 100%; padding: 0.5rem 0.85rem; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.steps-list button:hover { background: #e7eeee; }
+.steps-list button:hover { background: var(--wash); }
 .steps-list button[aria-current] { background: var(--paper); box-shadow: inset 4px 0 var(--ink); }
 .steps-list .title { font-weight: 500; }
 .fields { margin-top: 0.75rem; }
 .fields details { padding: 0.5rem 0.75rem; border-top: 1px solid var(--line); border-left: 4px solid transparent; }
-.fields .changed { border-left-color: var(--sea); }
+.fields .changed { border-left-color: var(--blue); }
 .fields pre { margin-top: 0.5rem; }
 .empty-fields { margin-top: 1rem; }
 
@@ -104,7 +104,7 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .columns.memory { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .talk { margin-top: 1rem; }
 .talk li { padding: 0.75rem 0 0.75rem 0.9rem; border-left: 3px solid var(--line); }
-.talk .human { border-color: var(--sea); }
+.talk .human { border-color: var(--blue); }
 .talk pre { max-height: none; padding: 0; border: 0; background: none; }
 .talk details pre { margin-top: 0.5rem; }
 .talk summary { font-weight: 400; }

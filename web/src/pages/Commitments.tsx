@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import { api, daysUntil, dueLabel, useAct, type Client, type Commitment } from "../api";
+import { api, daysUntil, dueLabel, formatDate, useAct, type Client, type Commitment } from "../api";
 import { Button, Dialog, Empty, Field, Loaded, PageHead, Problem, Tag } from "../ui";
 
 /** `grouped` lists already say who owes what in their heading. */
@@ -48,7 +48,7 @@ export function CommitmentList({ items, grouped = false }: { items: Commitment[]
                           {" · "}
                         </>
                       )}
-                      {overdue ? <strong className="late">{dueLabel(c.due_on)}</strong> : dueLabel(c.due_on)}
+                      {overdue ? <strong className="late">{dueLabel(c.due_on)}</strong> : c.status === "done" && c.due_on ? `Was due ${formatDate(c.due_on)}` : dueLabel(c.due_on)}
                     </span>
                   </span>
                 </label>

@@ -1,18 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { ChevronRight, FolderKanban, Handshake, Mail, Package, Scale, Search, StickyNote, type LucideIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { api, daysUntil, dueLabel, formatDate, type Commitment, type Decision, type Draft, type Order, type Project, type ReportRow, type RunRow } from "../api";
 import { Button, Empty, Loaded, PageHead, Tag } from "../ui";
-import { AskForm, useAsk } from "./Ask";
 import { CommitmentList } from "./Commitments";
 import { DecisionList } from "./Decisions";
+import { Timeline, type Day } from "./Timeline";
 
 /** From workspace/priorities.py, already in order. `waiting` means it is stopped until a person decides. */
 type Step = { by: string; what: string; title: string; why: string; link: string; waiting: boolean };
 type Risk = { client_name: string; client_id: string | null; level: "high" | "watch"; reasons: { text: string; link: string; high: boolean }[] };
-type Day = { date: string; items: { kind: string; text: string; link: string }[] };
 
-type TodayData = {
+export type TodayData = {
   next: Step[];
   risks: Risk[];
   calendar: Day[];
@@ -33,145 +33,189 @@ const greeting = () => {
   const hour = new Date().getHours();
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 };
+const longDate = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" });
 
-/** The day in two sentences: how much is waiting, and who needs attention first. */
-function summary(d: TodayData): string {
-  const waiting = d.next.filter((s) => s.waiting).length;
-  const late = d.due.filter((c) => c.owner === "us" && c.due_on && daysUntil(c.due_on) < 0).length;
-  const first = d.risks.find((r) => r.level === "high");
-  return [
-    waiting ? `${waiting} ${waiting === 1 ? "thing is" : "things are"} waiting for your decision${late ? `, and ${late === 1 ? "one promise is" : `${late} promises are`} late` : ""}.` : late ? `${late === 1 ? "One promise is" : `${late} promises are`} late.` : "Nothing is waiting for you.",
-    first ? `${first.client_name} needs attention first.` : "",
-  ].join(" ");
-}
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const SHOWN = 6;
+const KIND: Record<string, [icon: LucideIcon, one: string, many?: string]> = {
+  Order: [Package, "order"],
+  Email: [Mail, "email"],
+  Decision: [Scale, "decision"],
+  Research: [Search, "research step"],
+  Notes: [StickyNote, "note"],
+  Promise: [Handshake, "promise"],
+  Project: [FolderKanban, "project"],
+};
 
 export function Today({ name }: { name: string }) {
   const query = useToday();
-  const ask = useAsk();
-  const [all, setAll] = useState(false);
   return (
     <Loaded query={query}>
-      {(d) => (
-        <>
-          <PageHead title={`${greeting()}, ${name.split(" ")[0]}`} lede={summary(d)} />
-          <AskForm ask={ask} label="Ask about your clients, projects, decisions, or orders" />
-          <div className="columns wide-left">
-            <section aria-labelledby="next-title">
-              <h2 id="next-title">Do next</h2>
-              {d.next.length === 0 && <Empty>Nothing needs you right now. New orders, research to check, and promises coming due will appear here.</Empty>}
-              <ol className="next">
-                {(all ? d.next : d.next.slice(0, SHOWN)).map((s) => (
-                  <li key={s.link + s.title} className={s.waiting ? "waits" : undefined}>
-                    <Link to={s.link}>
-                      <span className="what">{s.what}</span>
-                      <span className="title">{s.title}</span>
-                      <span className="why">{s.why}</span>
-                    </Link>
-                  </li>
+      {(d) => {
+        const waiting = d.next.filter((s) => s.waiting);
+        const first = d.risks.find((r) => r.level === "high");
+        return (
+          <div className="today-page">
+            <PageHead
+              title={`${greeting()}, ${name.split(" ")[0]}`}
+              lede={`${longDate.format(new Date())}. ${first ? `${first.client_name} needs attention first.` : "No client needs urgent attention."}`}
+            />
+            <Figures d={d} waiting={waiting} />
+            <div className="columns thirds">
+              <section aria-labelledby="waiting">
+                <h2 id="waiting">Waiting for you</h2>
+                <Steps items={waiting} empty="Nothing is waiting. New orders and research to check will appear here." />
+              </section>
+              <section aria-labelledby="todo-title">
+                <h2 id="todo-title">Your next steps</h2>
+                <Steps items={d.next.filter((s) => !s.waiting)} empty="No promises or project steps are due soon." />
+                {d.active_runs.map((r) => (
+                  <p key={r.id} className="running">
+                    <Tag tone="live">Researching</Tag> <Link to={`/research/${r.id}`}>{r.query}</Link>
+                  </p>
                 ))}
-              </ol>
-              {d.next.length > SHOWN && (
-                <Button variant="quiet" onClick={() => setAll(!all)}>
-                  {all ? "Show fewer" : `Show ${d.next.length - SHOWN} more`}
-                </Button>
-              )}
-              {d.next.length > 0 && (
-                <p className="hint">
-                  Sorted by the date each one starts to matter. For an order, that is a week before pickup. <span className="key">Yellow</span> means it cannot move until you decide.
-                </p>
-              )}
-              {d.active_runs.map((r) => (
-                <p key={r.id} className="running">
-                  <Tag tone="live">Researching</Tag> <Link to={`/research/${r.id}`}>{r.query}</Link>
-                </p>
-              ))}
+              </section>
+              <section aria-labelledby="risks-title">
+                <h2 id="risks-title">Clients at risk</h2>
+                <Risks items={d.risks} />
+              </section>
+            </div>
+            <section aria-labelledby="timeline">
+              <h2 id="timeline">The next two weeks, by client</h2>
+              <Timeline days={d.calendar} late={d.due.filter((c) => c.due_on && daysUntil(c.due_on) < 0)} order={d.risks.map((r) => r.client_name)} held={new Set(d.orders.filter((o) => o.blocked).map((o) => o.id))} />
             </section>
-            <section aria-labelledby="risks-title">
-              <h2 id="risks-title">At risk</h2>
-              {d.risks.length === 0 && <Empty>Nothing is late, held, or quiet.</Empty>}
-              <ul className="risks">
-                {d.risks.map((r) => (
-                  <li key={r.client_name}>
-                    <h3>
-                      {r.client_id ? <Link to={`/clients/${r.client_id}`}>{r.client_name}</Link> : r.client_name} <Tag tone={r.level === "high" ? "bad" : "neutral"}>{r.level === "high" ? "Act now" : "Watch"}</Tag>
-                    </h3>
-                    <ul>
-                      {r.reasons.map((x) => (
-                        <li key={x.text}>{x.link.startsWith("/clients") ? x.text : <Link to={x.link}>{x.text}</Link>}</li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
-            </section>
+            <div className="columns wide-left stretch">
+              <section aria-labelledby="projects">
+                <h2 id="projects">Projects</h2>
+                {d.projects.length ? <ProjectTable items={d.projects} /> : <Empty>Add a project from a client's page.</Empty>}
+              </section>
+              <section aria-labelledby="reports-title">
+                <h2 id="reports-title">Recent reports</h2>
+                {d.reports.length ? (
+                  <ul className="lines">
+                    {d.reports.map((r) => (
+                      <li key={r.id}>
+                        <span>
+                          <Link to={`/reports/${r.id}`}>{r.title}</Link>
+                          <span className="meta">{[r.client_name, formatDate(r.created_at)].filter(Boolean).join(" · ")}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <Empty>Reports you approve are kept here.</Empty>
+                )}
+                <All to="/research">Start new research</All>
+              </section>
+            </div>
+            <div className="columns halves">
+              <section aria-labelledby="due-title">
+                <h2 id="due-title">Promises due</h2>
+                {d.due.length ? <CommitmentList items={d.due} /> : <Empty>Nothing due in the next two weeks.</Empty>}
+                <All to="/commitments">All commitments</All>
+              </section>
+              <section aria-labelledby="decisions-title">
+                <h2 id="decisions-title">Latest decisions</h2>
+                {d.decisions.length ? <DecisionList items={d.decisions} /> : <Empty>Decisions you record will show here with the reason.</Empty>}
+                <All to="/decisions">All decisions</All>
+              </section>
+            </div>
           </div>
-          <section aria-labelledby="calendar-title">
-            <h2 id="calendar-title">The next two weeks</h2>
-            <Calendar days={d.calendar} />
-          </section>
-          <div className="columns halves">
-            <section aria-labelledby="due-title">
-              <h2 id="due-title">Open commitments</h2>
-              {d.due.length ? <CommitmentList items={d.due} /> : <Empty>Nothing due in the next two weeks.</Empty>}
-            </section>
-            <section aria-labelledby="decisions-title">
-              <h2 id="decisions-title">Latest decisions</h2>
-              {d.decisions.length ? <DecisionList items={d.decisions} /> : <Empty>Decisions you record will show here with the reason.</Empty>}
-              <Link to="/decisions">All decisions</Link>
-            </section>
-          </div>
-          <section aria-labelledby="projects-title">
-            <h2 id="projects-title">Projects</h2>
-            {d.projects.length ? <ProjectTable items={d.projects} /> : <Empty>Add a project from a client's page.</Empty>}
-          </section>
-          <section aria-labelledby="reports-title">
-            <h2 id="reports-title">Recent reports</h2>
-            {d.reports.length ? (
-              <ul className="lines">
-                {d.reports.map((r) => (
-                  <li key={r.id}>
-                    <Link to={`/reports/${r.id}`}>{r.title}</Link>
-                    <span className="aside">{formatDate(r.created_at)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <Empty>Reports you approve are kept here.</Empty>
-            )}
-          </section>
-        </>
-      )}
+        );
+      }}
     </Loaded>
   );
 }
 
-const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
-const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const All = ({ to, children }: { to: string; children: ReactNode }) => (
+  <Link className="all" to={to}>
+    {children} <ChevronRight aria-hidden size={16} />
+  </Link>
+);
 
-function Calendar({ days }: { days: Day[] }) {
-  const found = new Map(days.map((d) => [d.date, d.items]));
-  const start = new Date();
-  start.setHours(12, 0, 0, 0);
+/** The numbers someone would ask for first. Each one comes from the records shown further down. */
+function Figures({ d, waiting }: { d: TodayData; waiting: Step[] }) {
+  const kinds = [...new Set(waiting.map((s) => s.what))];
+  const mine = d.due.filter((c) => c.owner === "us" && c.due_on);
+  const late = mine.filter((c) => daysUntil(c.due_on!) < 0);
+  const week = mine.filter((c) => daysUntil(c.due_on!) >= 0 && daysUntil(c.due_on!) < 7);
+  const pickups = d.calendar.flatMap((day) => day.items.filter((x) => x.kind === "Pickup").map((x) => ({ ...x, date: day.date })));
+  const open = d.projects.filter((p) => p.status === "proposed").length;
+  const figures: [n: number, label: string, detail: string, tone: string][] = [
+    [
+      waiting.length,
+      "Waiting for you",
+      kinds.map((k) => count(waiting.filter((s) => s.what === k).length, KIND[k]?.[1] ?? k.toLowerCase())).join(", ") || "Nothing to decide",
+      waiting.length ? "wait" : "",
+    ],
+    [late.length, late.length === 1 ? "Late promise" : "Late promises", [...new Set(late.map((c) => c.client_name))].join(", ") || "All on time", late.length ? "late" : ""],
+    [week.length, "Promises due this week", week[0] ? `Next ${dueLabel(week[0].due_on).toLowerCase()}` : "None this week", ""],
+    [pickups.length, "Pickups in two weeks", pickups[0] ? `First on ${formatDate(pickups[0].date)}` : "None booked", ""],
+    [d.projects.length, "Open projects", open ? `${open} not agreed yet` : "All agreed", ""],
+  ];
   return (
-    <ol className="calendar">
-      {Array.from({ length: 14 }, (_, n) => {
-        const day = new Date(start);
-        day.setDate(start.getDate() + n);
-        const items = found.get(isoDay(day)) ?? [];
-        return (
-          <li key={n} className={[n === 0 ? "today" : "", items.length ? "" : "free"].join(" ").trim()}>
-            <time dateTime={isoDay(day)}>{n === 0 ? "Today" : `${weekday.format(day)} ${formatDate(isoDay(day))}`}</time>
-            {items.map((x) => (
-              <Link key={x.kind + x.text} to={x.link}>
-                <span className="meta">{x.kind}</span> {x.text}
+    <dl className="figures">
+      {figures.map(([n, label, detail, tone]) => (
+        <div key={label} className={tone || undefined}>
+          <dt>{label}</dt>
+          <dd>{n}</dd>
+          <dd className="detail">{detail}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const SHOWN = 5;
+
+function Steps({ items, empty }: { items: Step[]; empty: string }) {
+  const [all, setAll] = useState(false);
+  if (items.length === 0) return <Empty>{empty}</Empty>;
+  return (
+    <>
+      <ol className="next">
+        {(all ? items : items.slice(0, SHOWN)).map((s) => {
+          const Icon = KIND[s.what]?.[0] ?? ChevronRight;
+          return (
+            <li key={s.link + s.title} className={s.waiting ? "waits" : undefined}>
+              <Link to={s.link}>
+                <span className="icon" title={s.what}>
+                  <Icon aria-hidden size={18} />
+                </span>
+                <span className="title">{s.title}</span>
+                <span className="why">{s.why}</span>
               </Link>
+            </li>
+          );
+        })}
+      </ol>
+      {items.length > SHOWN && (
+        <Button variant="quiet" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show ${items.length - SHOWN} more`}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function Risks({ items }: { items: Risk[] }) {
+  if (items.length === 0) return <Empty>Nothing is late, held, or quiet.</Empty>;
+  return (
+    <ul className="risks">
+      {items.map((r) => (
+        <li key={r.client_name}>
+          <h3>
+            {r.client_id ? <Link to={`/clients/${r.client_id}`}>{r.client_name}</Link> : r.client_name}
+            <Tag tone={r.level === "high" ? "bad" : "neutral"}>{r.level === "high" ? "Act now" : "Watch"}</Tag>
+          </h3>
+          <ul>
+            {r.reasons.map((x) => (
+              <li key={x.text}>{x.link.startsWith("/clients") ? x.text : <Link to={x.link}>{x.text}</Link>}</li>
             ))}
-          </li>
-        );
-      })}
-    </ol>
+          </ul>
+        </li>
+      ))}
+    </ul>
   );
 }
 

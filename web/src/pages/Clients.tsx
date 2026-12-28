@@ -56,7 +56,7 @@ export function Clients() {
                   );
                 })}
               </div>
-              <div className="scroll">
+              <div className="scroll table">
                 <table className="rows">
                   <thead>
                     <tr>

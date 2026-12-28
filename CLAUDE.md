@@ -25,7 +25,7 @@
 | Graph state persistence | LangGraph `MemorySaver` (dev) / `AsyncPostgresSaver` (prod) / `AsyncSqliteSaver` (studio) |
 | Workspace data | SQLAlchemy 2 async: SQLite file locally, Postgres schema `workspace` in prod |
 | API | FastAPI, one process, one worker (runs are tasks inside it) |
-| Dashboard | React, TypeScript, Vite, TanStack Query, in `web/`. Plain CSS, no component library |
+| Dashboard | React, TypeScript, Vite, TanStack Query, in `web/`. Plain CSS, no component library; icons from `lucide-react` |
 | PDF | Typst, in-process, bundled fonts |
 | Outside apps | HubSpot (`integrations/crm.py`), signed order webhook, SMTP, MCP servers with an allow-list |
 | Package manager | `uv` |

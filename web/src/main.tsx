@@ -1,18 +1,16 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { Brain, FileText, Handshake, LayoutDashboard, Mail, MessageCircleQuestion, Package, Plug, Scale, Search, Users, type LucideIcon } from "lucide-react";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router";
-import "@fontsource/barlow/400.css";
-import "@fontsource/barlow/500.css";
-import "@fontsource/barlow/600.css";
-import "@fontsource/barlow-semi-condensed/600.css";
+import "@fontsource-variable/hanken-grotesk/wght.css";
 import "@fontsource/libertinus-serif/400.css";
 import "@fontsource/libertinus-serif/400-italic.css";
 import "@fontsource/libertinus-serif/700.css";
 import "./styles.css";
 import { api, ApiError, useAct, type Session } from "./api";
 import { Loaded } from "./ui";
-import { AnswerPage, Ask } from "./pages/Ask";
+import { AnswerPage, Ask, QuickAsk } from "./pages/Ask";
 import { ClientPage, Clients } from "./pages/Clients";
 import { Commitments } from "./pages/Commitments";
 import { Connections } from "./pages/Connections";
@@ -41,15 +39,16 @@ function App() {
   );
 }
 
-type MenuItem = [to: string, label: string, waiting?: number];
+type MenuItem = [to: string, label: string, icon: LucideIcon, waiting?: number];
 
 function Menu({ items, last = false }: { items: MenuItem[]; last?: boolean }) {
   return (
     <ul className={last ? "setup" : "group"}>
-      {items.map(([to, label, count]) => (
+      {items.map(([to, label, Icon, count]) => (
         <li key={to}>
           <NavLink to={to} end={to === "/"}>
-            {label}
+            <Icon aria-hidden size={18} />
+            <span>{label}</span>
             {!!count && (
               <span className="count" aria-label={`${count} waiting for you`}>
                 {count}
@@ -80,21 +79,21 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
     decisions: today.data.next.filter((s) => s.what === "Decision").length,
   };
   const know: MenuItem[] = [
-    ["/", "Today"],
-    ["/ask", "Ask"],
-    ["/research", "Research", waiting?.research],
-    ["/reports", "Reports"],
+    ["/", "Overview", LayoutDashboard],
+    ["/ask", "Ask", MessageCircleQuestion],
+    ["/research", "Research", Search, waiting?.research],
+    ["/reports", "Reports", FileText],
   ];
   const work: MenuItem[] = [
-    ["/orders", "Orders", waiting?.orders],
-    ["/clients", "Clients"],
-    ["/commitments", "Commitments", waiting?.commitments],
-    ["/decisions", "Decisions", waiting?.decisions],
-    ["/drafts", "Emails", waiting?.drafts],
+    ["/orders", "Orders", Package, waiting?.orders],
+    ["/clients", "Clients", Users],
+    ["/commitments", "Commitments", Handshake, waiting?.commitments],
+    ["/decisions", "Decisions", Scale, waiting?.decisions],
+    ["/drafts", "Emails", Mail, waiting?.drafts],
   ];
   const setup: MenuItem[] = [
-    ["/context", "What it knows"],
-    ["/connections", "Connections"],
+    ["/context", "What it knows", Brain],
+    ["/connections", "Connections", Plug],
   ];
   return (
     <div className="shell">
@@ -102,7 +101,10 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
         Skip to content
       </a>
       <nav className="rail" aria-label="Main">
-        <p className="company">{user.company}</p>
+        <p className="company">
+          <span className="mark" aria-hidden />
+          {user.company}
+        </p>
         <Menu items={know} />
         <Menu items={work} />
         <Menu items={setup} last />
@@ -113,13 +115,16 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
           </button>
         </div>
       </nav>
-      <main id="main">
-        {demo && (
-          <p className="demo-note">
-            <strong>Sample data</strong> Every company, person, and figure here is invented, and the AI replies are scripted.{" "}
-            <Link to="/connections">What is simulated</Link>
-          </p>
-        )}
+      <div className="page">
+        <header className="bar">
+          {pathname.startsWith("/ask") ? <span className="spacer" /> : <QuickAsk key={pathname} />}
+          {demo && (
+            <p className="demo-note">
+              <strong>Sample data:</strong> invented companies, scripted AI replies. <Link to="/connections">What is simulated</Link>
+            </p>
+          )}
+        </header>
+        <main id="main">
         <Routes>
           <Route path="/" element={<Today name={user.name} />} />
           <Route path="/ask" element={<Ask />} />
@@ -139,7 +144,8 @@ function Shell({ user, demo }: { user: NonNullable<Session["user"]>; demo: boole
           <Route path="/connections" element={<Connections />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

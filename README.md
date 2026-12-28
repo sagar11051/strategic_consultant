@@ -2,7 +2,7 @@
 
 A workspace for logistics and other B2B teams whose work still runs on email. It says what needs attention first, answers questions from the company's own records, reads booking emails into checked orders, and researches bigger questions with a team of AI agents. A person approves everything before it leaves.
 
-![The home screen: next steps in order, clients at risk with the reasons, and what is due in the next two weeks](docs/media/today.png)
+![The overview: five headline numbers, then what is waiting for a decision, the next steps, and the clients at risk, side by side](docs/media/today.png)
 
 It sits beside the CRM and transport system a company already has. It does not replace them.
 
@@ -14,7 +14,7 @@ It sits beside the CRM and transport system a company already has. It does not r
 
 ### Says what to do next
 
-The home screen puts the day in order: what is late, what is stopped until you decide, and what comes due. Clients at risk are listed with the reasons, such as an overdue promise, an order held close to pickup, or three weeks without contact.
+The overview puts the day on one screen: what is late, what is stopped until you decide, and what comes due. A two-week timeline shows each client's pickups, promises, and deadlines. Clients at risk are listed with the reasons, such as an overdue promise, an order held close to pickup, or three weeks without contact.
 
 Plain rules do the ranking, not a model, so the same records always give the same order. Yellow always means the same thing: a person needs to look.
 

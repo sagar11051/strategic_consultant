@@ -16,8 +16,8 @@ export function Login({ demo }: { demo: boolean }) {
   return (
     <main className="login">
       <section className="login-intro">
-        <h1>Orders, clients, and research in one place, with a person at every decision.</h1>
-        <p>It reads what arrives, prepares the work, and stops where someone should look.</p>
+        <h1>Your orders, clients, and deadlines in one place.</h1>
+        <p>It reads booking emails, checks them, and shows what needs a person today.</p>
         <figure className="held" aria-label="Example of an order held for a person">
           <p>
             “Container: <mark>KQLU6011678</mark>”

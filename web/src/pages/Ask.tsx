@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Search } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { agoLabel, api, formatDate, formatTime, useAct, type Answered, type QuestionRow, type RecordKind } from "../api";
@@ -55,6 +56,29 @@ export function AskForm({ ask, label = "Your question", hint }: { ask: ReturnTyp
           <Placeholder label="Reading your records" />
         </>
       )}
+      <Problem error={ask.error} />
+    </form>
+  );
+}
+
+/** The short form at the top of every other page. */
+export function QuickAsk() {
+  const ask = useAsk();
+  const [question, setQuestion] = useState("");
+  return (
+    <form
+      className="quick-ask"
+      role="search"
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        ask.mutate(question);
+      }}
+    >
+      <Search aria-hidden size={18} />
+      <input aria-label="Ask about your clients, projects, promises, or orders" required minLength={5} maxLength={500} autoComplete="off" placeholder="Ask: which promises are late?" value={question} onChange={(e) => setQuestion(e.target.value)} />
+      <Button variant="main" type="submit" busy={ask.isPending}>
+        {ask.isPending ? "Reading your records" : "Ask"}
+      </Button>
       <Problem error={ask.error} />
     </form>
   );

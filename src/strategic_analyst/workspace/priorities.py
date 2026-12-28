@@ -114,11 +114,15 @@ def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:] + ("" if text.endswith((".", "?", "!")) else ".")
 
 
-def pickup_date(order: Order) -> date | None:
+def order_date(order: Order, field_name: str) -> date | None:
     try:
-        return date.fromisoformat(order.fields.get("pickup_date", {}).get("value", ""))
+        return date.fromisoformat(order.fields.get(field_name, {}).get("value", ""))
     except ValueError:
         return None
+
+
+def pickup_date(order: Order) -> date | None:
+    return order_date(order, "pickup_date")
 
 
 def customer(order: Order) -> str:
@@ -299,21 +303,48 @@ def next_steps(board: Board, today: date) -> list[dict]:
 
 
 def calendar(board: Board, today: date) -> list[dict]:
-    """Everything dated in the next two weeks, one entry per day that has something."""
+    """
+    Everything dated in the next two weeks, one entry per day that has something. An order also has the
+    day it should arrive in `until`, which can be later than the two weeks.
+    """
     days: dict[date, list[dict]] = {}
+    known = {c.name.casefold(): c.id for c in board.clients}
 
-    def put(when: date | None, kind: str, text: str, link: str) -> None:
+    def put(
+        when: date | None, kind: str, text: str, link: str, client: str = "", until: date | None = None
+    ) -> None:
         if when and today <= when < today + timedelta(days=HORIZON):
-            days.setdefault(when, []).append({"kind": kind, "text": text, "link": link})
+            entry = {
+                "kind": kind,
+                "text": text,
+                "link": link,
+                "client_name": client,
+                "client_id": known.get(client.casefold()),
+                "until": until if until and until >= when else None,
+            }
+            days.setdefault(when, []).append(entry)
 
     for p in board.projects:
-        put(p.due_on, "Project due", p.name, f"/clients/{p.client_id}")
+        put(p.due_on, "Project due", p.name, f"/clients/{p.client_id}", p.client.name)
     for c in board.commitments:
         if c.status == "open":
             kind = "You owe" if c.owner == "us" else "They owe"
-            put(c.due_on, kind, c.statement, _link(c.client_id, "/commitments"))
+            put(
+                c.due_on,
+                kind,
+                c.statement,
+                _link(c.client_id, "/commitments"),
+                c.client.name if c.client else "",
+            )
     for o in board.orders:
-        put(pickup_date(o), "Pickup", customer(o) or o.source_name, f"/orders/{o.id}")
+        put(
+            pickup_date(o),
+            "Pickup",
+            o.source_name,
+            f"/orders/{o.id}",
+            customer(o),
+            order_date(o, "delivery_date"),
+        )
     for d in board.decisions:
-        put(d.review_on, "Review", d.statement, "/decisions")
+        put(d.review_on, "Review", d.statement, "/decisions", d.client.name if d.client else "")
     return [{"date": when, "items": days[when]} for when in sorted(days)]

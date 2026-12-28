@@ -274,6 +274,22 @@ def test_the_calendar_covers_two_weeks_from_today():
     assert [d["date"] for d in days] == [TODAY, TODAY + timedelta(days=13)]
 
 
+def test_the_calendar_names_the_client_and_when_an_order_arrives():
+    acme, _ = client()
+    pickup = TODAY + timedelta(days=3)
+
+    def arriving(when):
+        o = order("ready", pickup)
+        o.fields = {**o.fields, "delivery_date": {"value": str(when), "quote": ""}}
+        return calendar(Board(clients=[acme], orders=[o]), TODAY)[0]["items"][0]
+
+    item = arriving(pickup + timedelta(days=30))
+    assert (item["client_name"], item["client_id"]) == ("Acme", "Acme")
+    assert item["until"] == pickup + timedelta(days=30)
+    # A delivery before the pickup is a mistake in the email, so it is not drawn.
+    assert arriving(pickup - timedelta(days=1))["until"] is None
+
+
 @pytest.mark.parametrize(
     ("days", "label"),
     [

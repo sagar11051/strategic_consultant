@@ -1,11 +1,11 @@
 // Report template. All content arrives as JSON in sys.inputs.report (see pdf.py).
 #let d = json(bytes(sys.inputs.report))
 
-#let ink = rgb("#10242e")
-#let soft = rgb("#51646d")
-#let line-colour = rgb("#c9d3d6")
-#let wash = rgb("#eef3f3")
-#let sea = rgb("#0f5c73")
+#let ink = rgb("#0a1a52")
+#let soft = rgb("#48557c")
+#let line-colour = rgb("#d2daee")
+#let wash = rgb("#eef2fd")
+#let sea = rgb("#1a44cf")
 
 #let sans = "Barlow"
 // Typst reads "Barlow Semi Condensed" as the 87.5% width of Barlow.
@@ -96,17 +96,17 @@
     v(16pt)
     block(width: 86%, {
       set par(leading: 0.72em)
-      text(font: "Libertinus Serif", size: 12.5pt, fill: rgb("#c8d6da"), d.summary)
+      text(font: "Libertinus Serif", size: 12.5pt, fill: rgb("#cfdaff"), d.summary)
     })
   }
   v(1.3fr)
   let cell(label, value) = if value != "" {
-    text(size: 9pt, fill: rgb("#8fa7af"), label)
+    text(size: 9pt, fill: rgb("#9db0ee"), label)
     linebreak()
     v(1pt)
     text(size: 11pt, weight: 500, value)
   }
-  line(length: 100%, stroke: 0.6pt + rgb("#3b5560"))
+  line(length: 100%, stroke: 0.6pt + rgb("#3a52a8"))
   v(8pt)
   grid(columns: (1.4fr, 1.2fr, 1fr), gutter: 14pt,
     cell("Prepared for", if d.client != "" { d.client } else { "Internal use" }),

@@ -1,12 +1,13 @@
 /* The studio. Colours and type come from ../styles.css, and yellow still only means "waiting for you". */
 
-.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; padding: 0.7rem clamp(1rem, 3vw, 2rem); background: var(--paper); border-bottom: 1px solid var(--line); }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 2rem; padding: 0.7rem clamp(1rem, 3vw, 2rem); background: var(--night); color: #fff; }
 .brand { font: 600 1.15rem/1.2 var(--sans); }
 .top nav { display: flex; gap: 0.25rem; margin-right: auto; }
-.top nav a { padding: 0.3rem 0.75rem; border-radius: 4px; color: var(--soft); text-decoration: none; }
-.top nav a:hover { color: var(--ink); background: var(--ground); }
-.top nav a.active { color: var(--ink); font-weight: 600; background: var(--ground); }
-.working-for { display: flex; align-items: center; gap: 0.6rem; color: var(--soft); white-space: nowrap; }
+.top nav a { padding: 0.3rem 0.75rem; border-radius: var(--round); color: var(--on-deep); text-decoration: none; }
+.top nav a:hover { background: #1b2f78; color: #fff; }
+.top nav a.active { background: var(--blue); color: #fff; font-weight: 600; }
+.top :focus-visible { outline-color: #fff; }
+.working-for { display: flex; align-items: center; gap: 0.6rem; color: var(--on-deep); white-space: nowrap; }
 .working-for select { width: auto; max-width: 14rem; padding: 0.3rem 0.5rem; color: var(--ink); }
 main#main.studio { max-width: 84rem; margin: 0 auto; padding: 1.5rem clamp(1rem, 3vw, 2rem) 5rem; }
 .first { max-width: 36rem; margin-top: 2rem; }
@@ -21,23 +22,23 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 /* ── Board ────────────────────────────────────────────────────────────────
    Drawn like the panel in a signal box: the line lights up as the work moves along it. */
 
-.board { padding: 1rem 1.5rem 1.25rem; overflow-x: auto; background: var(--ink); border-radius: 6px; color: #fff; scrollbar-color: #47577f transparent; }
+.board { padding: 1rem 1.5rem 1.25rem; overflow-x: auto; background: var(--night); border-radius: var(--round); color: #fff; scrollbar-color: #4a5fae transparent; }
 .board-inner { position: relative; }
 .board svg { position: absolute; inset: 0; }
-.track, .loop { fill: none; stroke: #33415f; stroke-width: 3; transition: stroke 0.4s; }
+.track, .loop { fill: none; stroke: #34478c; stroke-width: 3; transition: stroke 0.4s; }
 .track.thin { stroke-width: 2; }
 .track.past { stroke: #8fa8e8; }
 .track.now { stroke: #8fb4ff; stroke-dasharray: 8 7; animation: move 0.7s linear infinite; }
 .loop { stroke-width: 1.5; }
 .loop.past { stroke: #8fa8e8; }
-.tip.idle { fill: #33415f; }
+.tip.idle { fill: #34478c; }
 .tip.past { fill: #8fa8e8; }
 @keyframes move { to { stroke-dashoffset: -15; } }
 
 .lane-title { position: absolute; left: 0; display: flex; align-items: center; color: #aab6d3; font: 600 0.92rem var(--sans); }
-.node, .unit { position: absolute; border: 1.5px solid #47577f; border-radius: 4px; background: var(--ink); color: #aab6d3; font: inherit; cursor: pointer; transition: background 0.3s, border-color 0.3s, color 0.3s; }
+.node, .unit { position: absolute; border: 1.5px solid #4a5fae; border-radius: var(--round); background: var(--night); color: #aab6d3; font: inherit; cursor: pointer; transition: background 0.3s, border-color 0.3s, color 0.3s; }
 .node { display: grid; align-content: center; justify-items: start; padding: 0 0.7rem; text-align: left; }
-.node.team::before { content: ""; position: absolute; inset: -5px 4px auto; height: 4px; border: 1.5px solid; border-color: inherit; border-bottom: 0; border-radius: 4px 4px 0 0; }
+.node.team::before { content: ""; position: absolute; inset: -5px 4px auto; height: 4px; border: 1.5px solid; border-color: inherit; border-bottom: 0; border-radius: var(--round) var(--round) 0 0; }
 .node-label { max-width: 100%; overflow: hidden; font: 600 1rem/1.25 var(--sans); white-space: nowrap; text-overflow: ellipsis; }
 .node-note { min-height: 0; font-size: 0.82rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .node-note:empty { display: none; }
@@ -48,7 +49,7 @@ code { font: 500 0.92em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .unit:disabled { cursor: default; opacity: 0.6; }
 .unit sup { font-size: 0.66rem; font-weight: 500; line-height: 1; }
 .unit:has(sup) { grid-auto-flow: column; gap: 0.2rem; }
-:is(.node, .unit).s-done { background: #22325c; border-color: #8fa8e8; color: #fff; }
+:is(.node, .unit).s-done { background: #1f3990; border-color: #8fa8e8; color: #fff; }
 :is(.node, .unit).s-running { background: var(--blue); border-color: #8fb4ff; color: #fff; }
 .node.s-running { animation: glow 1.6s ease-in-out infinite; }
 :is(.node, .unit).s-waiting { background: var(--signal); border-color: var(--signal); color: var(--ink); }

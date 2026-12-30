@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, FolderKanban, Handshake, Mail, Package, Scale, Search, StickyNote, type LucideIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { api, daysUntil, dueLabel, formatDate, type Commitment, type Decision, type Draft, type Order, type Project, type ReportRow, type RunRow } from "../api";
 import { Button, Empty, Loaded, PageHead, Tag } from "../ui";
@@ -56,11 +56,13 @@ export function Today({ name }: { name: string }) {
         const first = d.risks.find((r) => r.level === "high");
         return (
           <div className="today-page">
-            <PageHead
-              title={`${greeting()}, ${name.split(" ")[0]}`}
-              lede={`${longDate.format(new Date())}. ${first ? `${first.client_name} needs attention first.` : "No client needs urgent attention."}`}
-            />
-            <Figures d={d} waiting={waiting} />
+            <div className="band">
+              <PageHead
+                title={`${greeting()}, ${name.split(" ")[0]}`}
+                lede={`${longDate.format(new Date())}. ${first ? `${first.client_name} needs attention first.` : "No client needs urgent attention."}`}
+              />
+              <Figures d={d} waiting={waiting} />
+            </div>
             <div className="columns thirds">
               <section aria-labelledby="waiting">
                 <h2 id="waiting">Waiting for you</h2>
@@ -76,7 +78,7 @@ export function Today({ name }: { name: string }) {
                 ))}
               </section>
               <section aria-labelledby="risks-title">
-                <h2 id="risks-title">Clients at risk</h2>
+                <PanelHead id="risks-title" title="Clients at risk" to="/clients" all="All clients" />
                 <Risks items={d.risks} />
               </section>
             </div>
@@ -90,7 +92,7 @@ export function Today({ name }: { name: string }) {
                 {d.projects.length ? <ProjectTable items={d.projects} /> : <Empty>Add a project from a client's page.</Empty>}
               </section>
               <section aria-labelledby="reports-title">
-                <h2 id="reports-title">Recent reports</h2>
+                <PanelHead id="reports-title" title="Recent reports" to="/research" all="New research" />
                 {d.reports.length ? (
                   <ul className="lines">
                     {d.reports.map((r) => (
@@ -105,19 +107,16 @@ export function Today({ name }: { name: string }) {
                 ) : (
                   <Empty>Reports you approve are kept here.</Empty>
                 )}
-                <All to="/research">Start new research</All>
               </section>
             </div>
             <div className="columns halves">
               <section aria-labelledby="due-title">
-                <h2 id="due-title">Promises due</h2>
+                <PanelHead id="due-title" title="Promises due" to="/commitments" all="All commitments" />
                 {d.due.length ? <CommitmentList items={d.due} /> : <Empty>Nothing due in the next two weeks.</Empty>}
-                <All to="/commitments">All commitments</All>
               </section>
               <section aria-labelledby="decisions-title">
-                <h2 id="decisions-title">Latest decisions</h2>
+                <PanelHead id="decisions-title" title="Latest decisions" to="/decisions" all="All decisions" />
                 {d.decisions.length ? <DecisionList items={d.decisions} /> : <Empty>Decisions you record will show here with the reason.</Empty>}
-                <All to="/decisions">All decisions</All>
               </section>
             </div>
           </div>
@@ -127,10 +126,13 @@ export function Today({ name }: { name: string }) {
   );
 }
 
-const All = ({ to, children }: { to: string; children: ReactNode }) => (
-  <Link className="all" to={to}>
-    {children} <ChevronRight aria-hidden size={16} />
-  </Link>
+const PanelHead = ({ id, title, to, all }: { id: string; title: string; to: string; all: string }) => (
+  <div className="panel-head">
+    <h2 id={id}>{title}</h2>
+    <Link className="all" to={to}>
+      {all} <ChevronRight aria-hidden size={16} />
+    </Link>
+  </div>
 );
 
 /** The numbers someone would ask for first. Each one comes from the records shown further down. */

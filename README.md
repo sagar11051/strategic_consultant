@@ -95,9 +95,9 @@ flowchart TB
 
 The studio is a second, smaller page for the research agents alone. It shows every step of the graph as it runs, and where it is waiting for you.
 
-![A live run in the studio: the steps light up as agents work, the plan, findings, and report are approved, and the memory page shows what changed.](docs/media/studio.gif)
+![A run in the studio: the steps light up as agents work, the plan, findings, and report are approved, and the memory page shows what changed.](docs/media/studio.gif)
 
-*A live run with `gpt-oss-120b` on an invented client, sped up. It took about two minutes.*
+*A demo run with invented data and scripted AI replies. The graph, the saved state, and the memory are real. With `gpt-oss-120b`, a run takes about two minutes.*
 
 - **Every step** shows what it received, what it returned, and each model and tool call it made.
 - **You answer the three reviews** on the same page: approve, edit, or say what to change.
